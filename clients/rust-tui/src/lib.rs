@@ -4,9 +4,17 @@
 //! Implements typed HTTP/SSE protocol v1.0 communication with Python backend.
 
 pub mod protocol;
-pub mod transport;
 pub mod state;
+pub mod transport;
 pub mod ui;
+
+// Re-export ExecutionStateResponse for test access
+pub use crate::protocol::ExecutionStateResponse;
+
+// Test helper modules (public for integration tests)
+pub mod test_helpers {
+    pub mod parity_fixtures;
+}
 
 #[cfg(test)]
 mod tests {

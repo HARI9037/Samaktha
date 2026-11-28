@@ -3,11 +3,9 @@
 /// Implements the client-side transport layer for communicating with the Python backend
 /// over HTTP and SSE. Includes version negotiation, cursor-based reconnection, and
 /// exponential backoff with jitter.
-
 use crate::protocol::{
-    parse_sse_event, ExecutionCreateRequest, ExecutionCreateResponse,
-    ExecutionStateResponse, ProtocolError, VersionNegotiationRequest,
-    VersionNegotiationResponse, PROTOCOL_VERSION,
+    parse_sse_event, ExecutionCreateRequest, ExecutionCreateResponse, ExecutionStateResponse,
+    ProtocolError, VersionNegotiationRequest, VersionNegotiationResponse, PROTOCOL_VERSION,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -104,10 +102,7 @@ impl Transport {
             .cookie_store(true)
             .build()?;
 
-        Ok(Self {
-            client,
-            config,
-        })
+        Ok(Self { client, config })
     }
 
     /// Create a transport with default configuration
@@ -122,7 +117,7 @@ impl Transport {
 
     /// Perform protocol version negotiation
     pub async fn negotiate_version(&self) -> Result<VersionNegotiationResponse, TransportError> {
-        let url = format!("{}/api/v1/version/negotiate", self.config.base_url);
+        let url = format!("{}/protocol/negotiate", self.config.base_url);
         let request = VersionNegotiationRequest {
             client_version: PROTOCOL_VERSION.to_string(),
         };
@@ -147,10 +142,9 @@ impl Transport {
             });
         }
 
-        let version_response: VersionNegotiationResponse = response
-            .json()
-            .await
-            .map_err(|e| TransportError::InvalidResponse(format!("Failed to parse version response: {}", e)))?;
+        let version_response: VersionNegotiationResponse = response.json().await.map_err(|e| {
+            TransportError::InvalidResponse(format!("Failed to parse version response: {}", e))
+        })?;
 
         if !version_response.supported {
             return Err(TransportError::UnsupportedVersion(
@@ -160,7 +154,10 @@ impl Transport {
             ));
         }
 
-        info!("Protocol version negotiated: {}", version_response.server_version);
+        info!(
+            "Protocol version negotiated: {}",
+            version_response.server_version
+        );
         Ok(version_response)
     }
 
@@ -169,7 +166,7 @@ impl Transport {
         &self,
         request: ExecutionCreateRequest,
     ) -> Result<ExecutionCreateResponse, TransportError> {
-        let url = format!("{}/api/v1/executions", self.config.base_url);
+        let url = format!("{}/executions", self.config.base_url);
 
         let response = self
             .client
@@ -191,10 +188,9 @@ impl Transport {
             });
         }
 
-        let exec_response: ExecutionCreateResponse = response
-            .json()
-            .await
-            .map_err(|e| TransportError::InvalidResponse(format!("Failed to parse execution response: {}", e)))?;
+        let exec_response: ExecutionCreateResponse = response.json().await.map_err(|e| {
+            TransportError::InvalidResponse(format!("Failed to parse execution response: {}", e))
+        })?;
 
         Ok(exec_response)
     }
@@ -204,10 +200,7 @@ impl Transport {
         &self,
         execution_id: &str,
     ) -> Result<ExecutionStateResponse, TransportError> {
-        let url = format!(
-            "{}/api/v1/executions/{}",
-            self.config.base_url, execution_id
-        );
+        let url = format!("{}/executions/{}", self.config.base_url, execution_id);
 
         let response = self
             .client
@@ -228,10 +221,9 @@ impl Transport {
             });
         }
 
-        let state: ExecutionStateResponse = response
-            .json()
-            .await
-            .map_err(|e| TransportError::InvalidResponse(format!("Failed to parse state response: {}", e)))?;
+        let state: ExecutionStateResponse = response.json().await.map_err(|e| {
+            TransportError::InvalidResponse(format!("Failed to parse state response: {}", e))
+        })?;
 
         Ok(state)
     }
@@ -245,7 +237,7 @@ impl Transport {
         reasons: Option<Vec<String>>,
     ) -> Result<(), TransportError> {
         let url = format!(
-            "{}/api/v1/executions/{}/approvals/{}",
+            "{}/executions/{}/approval/{}",
             self.config.base_url, execution_id, approval_id
         );
 
@@ -278,40 +270,45 @@ impl Transport {
         Ok(())
     }
 
-    /// Stream events via SSE with reconnect logic
+    /// Stream events via JSON polling with reconnect logic
+    ///
+    /// The backend's /executions/{id}/events endpoint returns a JSON response
+    /// with an events array, not a true SSE stream. This method polls that
+    /// endpoint periodically to simulate streaming.
     pub async fn stream_events(
         &self,
         execution_id: &str,
-        mut after_sequence: u64,
+        after_sequence: u64,
     ) -> Result<impl StreamExt<Item = Result<SseEvent, TransportError>>, TransportError> {
         let url = format!(
-            "{}/api/v1/executions/{}/events",
+            "{}/executions/{}/events",
             self.config.base_url, execution_id
         );
 
         let stream = self
-            .connect_sse_with_reconnect(&url, after_sequence)
+            .connect_json_poll_with_reconnect(&url, after_sequence)
             .await?;
 
         Ok(stream)
     }
 
-    /// Internal: connect to SSE endpoint with exponential backoff reconnect
-    async fn connect_sse_with_reconnect(
+    /// Internal: connect to JSON polling endpoint with exponential backoff reconnect
+    async fn connect_json_poll_with_reconnect(
         &self,
         url: &str,
         initial_after: u64,
-    ) -> Result<
-        impl StreamExt<Item = Result<SseEvent, TransportError>> + use<>,
-        TransportError,
-    > {
+    ) -> Result<impl StreamExt<Item = Result<SseEvent, TransportError>> + use<>, TransportError>
+    {
         let mut after_sequence = initial_after;
         let mut attempt = 0;
 
         loop {
-            match self.connect_sse_once(url, after_sequence).await {
+            match self.connect_json_poll_once(url, after_sequence).await {
                 Ok(stream) => {
-                    info!("SSE connection established (attempt {})", attempt + 1);
+                    info!(
+                        "JSON polling connection established (attempt {})",
+                        attempt + 1
+                    );
                     return Ok(stream);
                 }
                 Err(TransportError::CursorExpired { earliest, latest }) => {
@@ -327,17 +324,17 @@ impl Transport {
                 Err(e) => {
                     attempt += 1;
                     if attempt >= self.config.max_reconnect_attempts {
-                        error!("Max reconnect attempts ({}) exceeded", self.config.max_reconnect_attempts);
+                        error!(
+                            "Max reconnect attempts ({}) exceeded",
+                            self.config.max_reconnect_attempts
+                        );
                         return Err(TransportError::MaxReconnectAttempts);
                     }
 
                     let delay = self.calculate_backoff(attempt);
                     warn!(
-                        "SSE connection failed (attempt {}/{}): {}. Retrying in {:?}",
-                        attempt,
-                        self.config.max_reconnect_attempts,
-                        e,
-                        delay
+                        "JSON polling connection failed (attempt {}/{}): {}. Retrying in {:?}",
+                        attempt, self.config.max_reconnect_attempts, e, delay
                     );
                     sleep(delay).await;
                     // After reconnect, resume from where we left off
@@ -346,8 +343,8 @@ impl Transport {
         }
     }
 
-    /// Single SSE connection attempt
-    async fn connect_sse_once(
+    /// Single JSON polling attempt - fetches events and returns a stream
+    async fn connect_json_poll_once(
         &self,
         url: &str,
         after_sequence: u64,
@@ -364,7 +361,7 @@ impl Transport {
             request = request.header("Last-Event-ID", after_sequence.to_string());
         }
 
-        let response = timeout(self.config.sse_timeout, request.send())
+        let response = timeout(self.config.request_timeout, request.send())
             .await
             .map_err(|_| TransportError::Timeout)?
             .map_err(TransportError::Network)?;
@@ -373,8 +370,12 @@ impl Transport {
         if !status.is_success() {
             if status.as_u16() == 410 {
                 // Cursor expired
-                let body: Value = response.json().await
-                    .map_err(|e| TransportError::InvalidResponse(format!("Failed to parse cursor expired response: {}", e)))?;
+                let body: Value = response.json().await.map_err(|e| {
+                    TransportError::InvalidResponse(format!(
+                        "Failed to parse cursor expired response: {}",
+                        e
+                    ))
+                })?;
                 return Err(TransportError::CursorExpired {
                     earliest: body
                         .get("earliest_sequence")
@@ -396,10 +397,50 @@ impl Transport {
             });
         }
 
-        let byte_stream = response.bytes_stream();
+        // Parse the JSON response
+        let body: Value = response.json().await.map_err(|e| {
+            TransportError::InvalidResponse(format!("Failed to parse events response: {}", e))
+        })?;
 
-        // Convert byte stream to SSE events using a custom stream that buffers data
-        let event_stream = SseEventStream::new(byte_stream);
+        // Extract events array from response
+        let events = body
+            .get("events")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                TransportError::InvalidResponse("Missing events array in response".to_string())
+            })?;
+
+        // Convert events to SseEvent items
+        let sse_events: Vec<Result<SseEvent, TransportError>> = events
+            .iter()
+            .map(|event| {
+                // Extract event_type from data field
+                let event_type = event
+                    .get("data")
+                    .and_then(|d| d.get("event_type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UNKNOWN")
+                    .to_string();
+
+                // Extract sequence from the top-level sequence field
+                let sequence = event.get("sequence").and_then(|v| v.as_u64());
+
+                // The data field is the actual event data (the "data" object in each event)
+                let data = event
+                    .get("data")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::Value::Null);
+
+                Ok(SseEvent {
+                    event_type,
+                    sequence,
+                    data,
+                })
+            })
+            .collect();
+
+        // Create a stream from the events
+        let event_stream = futures::stream::iter(sse_events);
 
         Ok(event_stream)
     }
@@ -408,7 +449,8 @@ impl Transport {
     pub fn calculate_backoff(&self, attempt: u32) -> Duration {
         let base_delay = self.config.base_reconnect_delay.as_millis() as f64;
         let exponential_delay = base_delay * 2_f64.powi(attempt as i32 - 1);
-        let jitter = exponential_delay * self.config.jitter_factor * (rand::random::<f64>() * 2.0 - 1.0);
+        let jitter =
+            exponential_delay * self.config.jitter_factor * (rand::random::<f64>() * 2.0 - 1.0);
         let delay = (exponential_delay + jitter).max(base_delay) as u64;
         Duration::from_millis(delay.min(self.config.max_reconnect_delay.as_millis() as u64))
     }
@@ -448,7 +490,11 @@ where
             // Try to parse a complete event from the buffer
             if let Some(event) = parse_sse_event(&this.buffer) {
                 // Remove the parsed event from buffer
-                let event_end = this.buffer.find("\n\n").map(|i| i + 2).unwrap_or(this.buffer.len());
+                let event_end = this
+                    .buffer
+                    .find("\n\n")
+                    .map(|i| i + 2)
+                    .unwrap_or(this.buffer.len());
                 this.buffer.drain(..event_end.min(this.buffer.len()));
 
                 return Poll::Ready(Some(Ok(SseEvent {

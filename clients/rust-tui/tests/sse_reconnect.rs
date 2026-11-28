@@ -7,12 +7,10 @@
 //! - After query parameter for sequence cursor
 //! - Stream parsing of SSE events
 
-use rust_tui::protocol::{
-    parse_sse_event, serialize_sse_event, EventEnvelope,
-};
-use rust_tui::transport::{Transport, TransportConfig, TransportError, SseEvent};
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
+use rust_tui::protocol::{parse_sse_event, serialize_sse_event, EventEnvelope};
+use rust_tui::transport::{SseEvent, Transport, TransportConfig, TransportError};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::timeout;
@@ -67,7 +65,9 @@ mod mock_server {
 
             let mut state = self.cursor_state.lock().unwrap();
             state.latest_sequence = event.sequence.unwrap_or(state.latest_sequence);
-            if state.earliest_sequence == 0 || event.sequence.unwrap_or(u64::MAX) < state.earliest_sequence {
+            if state.earliest_sequence == 0
+                || event.sequence.unwrap_or(u64::MAX) < state.earliest_sequence
+            {
                 state.earliest_sequence = event.sequence.unwrap_or(state.earliest_sequence);
             }
         }
@@ -92,7 +92,9 @@ mod mock_server {
                 .route("/api/v1/executions/:id/events", get(sse_handler))
                 .with_state(server);
 
-            let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port)).await.unwrap();
+            let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port))
+                .await
+                .unwrap();
             tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
@@ -152,10 +154,12 @@ mod mock_server {
             let event_type = event.event_type.clone();
             let data = serde_json::to_string(&event.data).unwrap_or_default();
             let id = event.sequence.map(|s| s.to_string());
-            Ok::<_, axum::Error>(axum::response::sse::Event::default()
-                .event(event_type)
-                .data(data)
-                .id(id.unwrap_or_default()))
+            Ok::<_, axum::Error>(
+                axum::response::sse::Event::default()
+                    .event(event_type)
+                    .data(data)
+                    .id(id.unwrap_or_default()),
+            )
         }));
 
         Sse::new(event_stream).into_response()
@@ -202,7 +206,8 @@ fn test_parse_sse_event_no_id() {
 #[test]
 fn test_parse_sse_event_multiline_data() {
     // Valid multiline JSON - single JSON object split across multiple data: lines
-    let sse_data = "event: ASSISTANT.TOKEN\nid: 100\ndata: {\ndata:   \"token\": \"hello world\"\ndata: }\n\n";
+    let sse_data =
+        "event: ASSISTANT.TOKEN\nid: 100\ndata: {\ndata:   \"token\": \"hello world\"\ndata: }\n\n";
     let result = parse_sse_event(sse_data);
     assert!(result.is_some());
     let (event_type, sequence, data) = result.unwrap();
@@ -367,6 +372,12 @@ fn test_event_envelope_sequence_validation() {
         event_type: "EXECUTION.STATE_CHANGED".to_string(),
         payload: json!({"status": "running", "protocol_version": "1.0"}),
         timestamp: Utc::now(),
+        protocol_version: "1.0".to_string(),
+        status: None,
+        subsystem: None,
+        workflow_id: None,
+        trace_id: None,
+        task_id: None,
     };
 
     let json = serde_json::to_value(&envelope).unwrap();
@@ -528,11 +539,26 @@ fn test_resynchronization_signal_deserialization() {
 fn test_parse_various_event_types() {
     let event_types = vec![
         ("EXECUTION.STATE_CHANGED", json!({"status": "running"})),
-        ("APPROVAL.REQUESTED", json!({"approval_id": "appr-123", "tool": "write"})),
-        ("SEARCH.STARTED", json!({"query": "test", "backend": "local"})),
-        ("FILE.READ_COMPLETED", json!({"path": "/test.txt", "content": "hello"})),
-        ("ASSISTANT.MESSAGE_STARTED", json!({"model_id": "gpt-4", "provider_id": "openai"})),
-        ("ASSISTANT.TOKEN", json!({"token": "hello", "sequence_number": 1})),
+        (
+            "APPROVAL.REQUESTED",
+            json!({"approval_id": "appr-123", "tool": "write"}),
+        ),
+        (
+            "SEARCH.STARTED",
+            json!({"query": "test", "backend": "local"}),
+        ),
+        (
+            "FILE.READ_COMPLETED",
+            json!({"path": "/test.txt", "content": "hello"}),
+        ),
+        (
+            "ASSISTANT.MESSAGE_STARTED",
+            json!({"model_id": "gpt-4", "provider_id": "openai"}),
+        ),
+        (
+            "ASSISTANT.TOKEN",
+            json!({"token": "hello", "sequence_number": 1}),
+        ),
     ];
 
     for (event_type, data) in event_types {
@@ -546,17 +572,41 @@ fn test_parse_various_event_types() {
 #[test]
 fn test_sse_stream_multiple_events() {
     let events = vec![
-        SseEvent { event_type: "EXECUTION.STATE_CHANGED".to_string(), sequence: Some(1), data: json!({"status": "created"}) },
-        SseEvent { event_type: "EXECUTION.STATE_CHANGED".to_string(), sequence: Some(2), data: json!({"status": "running"}) },
-        SseEvent { event_type: "SEARCH.STARTED".to_string(), sequence: Some(3), data: json!({"query": "test"}) },
-        SseEvent { event_type: "SEARCH.COMPLETED".to_string(), sequence: Some(4), data: json!({"result_count": 5}) },
-        SseEvent { event_type: "EXECUTION.STATE_CHANGED".to_string(), sequence: Some(5), data: json!({"status": "completed"}) },
+        SseEvent {
+            event_type: "EXECUTION.STATE_CHANGED".to_string(),
+            sequence: Some(1),
+            data: json!({"status": "created"}),
+        },
+        SseEvent {
+            event_type: "EXECUTION.STATE_CHANGED".to_string(),
+            sequence: Some(2),
+            data: json!({"status": "running"}),
+        },
+        SseEvent {
+            event_type: "SEARCH.STARTED".to_string(),
+            sequence: Some(3),
+            data: json!({"query": "test"}),
+        },
+        SseEvent {
+            event_type: "SEARCH.COMPLETED".to_string(),
+            sequence: Some(4),
+            data: json!({"result_count": 5}),
+        },
+        SseEvent {
+            event_type: "EXECUTION.STATE_CHANGED".to_string(),
+            sequence: Some(5),
+            data: json!({"status": "completed"}),
+        },
     ];
 
     // Serialize all events
     let mut sse_stream = String::new();
     for event in &events {
-        sse_stream.push_str(&serialize_sse_event(&event.event_type, &event.data, event.sequence));
+        sse_stream.push_str(&serialize_sse_event(
+            &event.event_type,
+            &event.data,
+            event.sequence,
+        ));
     }
 
     // Parse them back
@@ -597,7 +647,11 @@ fn test_backoff_jitter_distribution() {
 
     assert!(min_delay >= 800, "Min delay {} < 800", min_delay);
     assert!(max_delay <= 1200, "Max delay {} > 1200", max_delay);
-    assert!(avg_delay >= 900 && avg_delay <= 1100, "Avg delay {} not near 1000", avg_delay);
+    assert!(
+        avg_delay >= 900 && avg_delay <= 1100,
+        "Avg delay {} not near 1000",
+        avg_delay
+    );
 }
 
 // =============================================================================
@@ -624,7 +678,10 @@ fn test_transport_error_max_reconnect() {
 
 #[test]
 fn test_transport_error_http_error() {
-    let error = TransportError::HttpError { status: 500, message: "Internal Server Error".to_string() };
+    let error = TransportError::HttpError {
+        status: 500,
+        message: "Internal Server Error".to_string(),
+    };
     assert!(error.to_string().contains("500"));
     assert!(error.to_string().contains("Internal Server Error"));
 }

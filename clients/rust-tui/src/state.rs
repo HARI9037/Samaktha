@@ -3,11 +3,10 @@
 /// Implements a deterministic state machine that validates event sequence monotonicity,
 /// handles protocol version checking, and provides explicit state transitions.
 /// Zero governance logic - pure presentation layer state tracking.
+use crate::protocol::{EventEnvelope, ProtocolError, ResynchronizationSignal, PROTOCOL_VERSION};
 
-use crate::protocol::{
-    EventEnvelope, ExecutionStateResponse, ProtocolError, ResynchronizationSignal,
-    PROTOCOL_VERSION,
-};
+/// Re-export ExecutionStateResponse for test access
+pub use crate::protocol::ExecutionStateResponse;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -22,6 +21,7 @@ pub enum ExecutionStatus {
     Created,
     Running,
     WaitingApproval,
+    Paused,
     Completed,
     Failed,
     Cancelled,
@@ -35,7 +35,7 @@ impl ExecutionStatus {
 
     /// Check if execution is active
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::Running | Self::WaitingApproval)
+        matches!(self, Self::Running | Self::WaitingApproval | Self::Paused)
     }
 }
 
@@ -47,6 +47,7 @@ impl std::str::FromStr for ExecutionStatus {
             "created" => Ok(Self::Created),
             "running" => Ok(Self::Running),
             "waiting_approval" => Ok(Self::WaitingApproval),
+            "paused" => Ok(Self::Paused),
             "completed" => Ok(Self::Completed),
             "failed" => Ok(Self::Failed),
             "cancelled" => Ok(Self::Cancelled),
@@ -67,7 +68,10 @@ pub enum StateMachineError {
     #[error("Protocol version mismatch: {0}")]
     VersionMismatch(String),
     #[error("Invalid state transition: {from:?} -> {to:?}")]
-    InvalidTransition { from: ExecutionStatus, to: ExecutionStatus },
+    InvalidTransition {
+        from: ExecutionStatus,
+        to: ExecutionStatus,
+    },
     #[error("Missing required field in event: {0}")]
     MissingField(String),
     #[error("Protocol error: {0}")]
@@ -108,6 +112,14 @@ pub struct ExecutionState {
     pub assistant_model: Option<String>,
     #[serde(skip)]
     pub assistant_provider: Option<String>,
+
+    // Token buffering for out-of-order delivery
+    #[serde(skip)]
+    pub token_buffer: std::collections::HashMap<u64, String>,
+    #[serde(skip)]
+    pub next_token_sequence: u64,
+    #[serde(skip)]
+    pub processed_token_sequences: std::collections::HashSet<u64>,
 }
 
 /// Event log entry for display
@@ -164,6 +176,9 @@ impl ExecutionStateMachine {
             assistant_buffer: String::new(),
             assistant_model: None,
             assistant_provider: None,
+            token_buffer: std::collections::HashMap::new(),
+            next_token_sequence: 1,
+            processed_token_sequences: std::collections::HashSet::new(),
         };
 
         self.state = Some(state);
@@ -174,56 +189,88 @@ impl ExecutionStateMachine {
 
     /// Process an event envelope, validating sequence and updating state
     pub fn process_event(&mut self, envelope: EventEnvelope) -> Result<Vec<StateTransition>> {
-        // Validate sequence (needs &self)
-        let validation_result = self.validate_sequence(envelope.sequence);
+        // Check if this is an ASSISTANT.TOKEN event - these use payload.sequence_number for ordering
+        // and can arrive with out-of-order envelope sequences. Allow them through sequence validation.
+        let is_token_event = envelope.event_type == "ASSISTANT.TOKEN";
 
-        // Handle duplicate sequence (idempotent replay) - silently ignore
-        if let Err(StateMachineError::SequenceRegression { expected, actual })
-            = &validation_result
-        {
-            let state = self.state.as_ref().context("State machine not initialized")?;
-            if actual == &state.last_sequence {
-                // Duplicate sequence - idempotent, no transition, no state change
-                return Ok(Vec::new());
-            }
-            // Otherwise it's a real regression, return the error
-            return Err(validation_result.unwrap_err().into());
-        }
-
-        // Handle gap - should trigger resync transition instead of error
-        if let Err(StateMachineError::SequenceGap { expected, actual }) = &validation_result {
-            // Convert gap to resync transition
+        // Validate sequence (needs &self) - skip strict validation for token events
+        let validation_result = if is_token_event {
+            // For token events, only check for exact duplicate envelope sequences
+            // Allow gaps and regressions since token buffering handles reordering by payload.sequence_number
             let state = self
                 .state
-                .as_mut()
+                .as_ref()
                 .context("State machine not initialized")?;
+            if envelope.sequence == state.last_sequence {
+                // Exact duplicate envelope sequence - idempotent
+                return Ok(Vec::new());
+            }
+            Ok(())
+        } else {
+            self.validate_sequence(envelope.sequence)
+        };
 
-            warn!(
-                "Sequence gap detected: expected {}, got {} - triggering resynchronization",
-                expected, actual
-            );
+        // Handle duplicate sequence (idempotent replay) - silently ignore
+        let mut resync_transition = None;
+        if let Err(ref e) = validation_result {
+            if let Some(StateMachineError::SequenceRegression { expected, actual }) =
+                e.downcast_ref::<StateMachineError>()
+            {
+                let state = self
+                    .state
+                    .as_ref()
+                    .context("State machine not initialized")?;
+                if *actual == state.last_sequence {
+                    // Duplicate sequence - idempotent, no transition, no state change
+                    return Ok(Vec::new());
+                }
+                // Otherwise it's a real regression, return the error
+                return Err(validation_result.unwrap_err().into());
+            }
 
-            // Update expected sequence to actual + 1
-            self.expected_sequence = actual + 1;
-            state.last_sequence = *actual;
+            // Handle gap - should trigger resync transition but continue processing the event
+            if let Some(StateMachineError::SequenceGap { expected, actual }) =
+                e.downcast_ref::<StateMachineError>()
+            {
+                // Convert gap to resync transition
+                let state = self
+                    .state
+                    .as_mut()
+                    .context("State machine not initialized")?;
 
-            // Update bounds
-            state.earliest_sequence = state.earliest_sequence.min(*actual);
-            state.latest_sequence = state.latest_sequence.max(*actual);
+                warn!(
+                    "Sequence gap detected: expected {}, got {} - triggering resynchronization",
+                    expected, actual
+                );
 
-            return Ok(vec![StateTransition::Resynchronized {
-                expected: *expected,
-                actual: *actual,
-                message: format!("Sequence gap: expected {}, got {}", expected, actual),
-            }]);
+                // Update expected sequence to actual + 1
+                self.expected_sequence = *actual + 1;
+                state.last_sequence = *actual;
+
+                // Update bounds
+                state.earliest_sequence = state.earliest_sequence.min(*actual);
+                state.latest_sequence = state.latest_sequence.max(*actual);
+
+                resync_transition = Some(StateTransition::Resynchronized {
+                    expected: *expected,
+                    actual: *actual,
+                    message: format!("Sequence gap: expected {}, got {}", expected, actual),
+                });
+            }
+
+            // If we have a resync transition, we'll prepend it to the transitions after apply_event
+            // For other errors (including real regression), propagate
+            if resync_transition.is_none() {
+                validation_result?;
+            }
         }
-
-        // For other errors (including real regression), propagate
-        validation_result?;
 
         // Validate protocol version in payload if present (needs &self)
         // Call before getting mutable borrow
-        let protocol_version = envelope.payload.get("protocol_version").and_then(|v| v.as_str());
+        let protocol_version = envelope
+            .payload
+            .get("protocol_version")
+            .and_then(|v| v.as_str());
         if let Some(version) = protocol_version {
             self.validate_protocol_version(&envelope.payload)?;
         }
@@ -235,7 +282,12 @@ impl ExecutionStateMachine {
             .context("State machine not initialized")?;
 
         // Generate transitions based on event type
-        let transitions = ExecutionStateMachine::apply_event(state, &envelope)?;
+        let mut transitions = ExecutionStateMachine::apply_event(state, &envelope)?;
+
+        // Prepend resync transition if one was generated
+        if let Some(resync) = resync_transition {
+            transitions.insert(0, resync);
+        }
 
         // Update expected sequence
         self.expected_sequence = envelope.sequence + 1;
@@ -262,7 +314,10 @@ impl ExecutionStateMachine {
     }
 
     /// Process a resynchronization signal
-    pub fn process_resync(&mut self, signal: ResynchronizationSignal) -> Result<Vec<StateTransition>> {
+    pub fn process_resync(
+        &mut self,
+        signal: ResynchronizationSignal,
+    ) -> Result<Vec<StateTransition>> {
         let state = self
             .state
             .as_mut()
@@ -289,11 +344,9 @@ impl ExecutionStateMachine {
     }
 
     /// Validate sequence monotonicity
-    /// Returns error only for true regression (sequence < expected AND sequence != last_sequence).
-    /// Gaps (sequence > expected) and duplicates (sequence == last_sequence) are handled in process_event.
+    /// Returns SequenceGap for gaps (sequence > expected), SequenceRegression for regression (sequence < expected).
+    /// Both are handled in process_event with access to state for duplicate detection.
     fn validate_sequence(&self, sequence: u64) -> Result<()> {
-        // Only error on true regression (going backwards past last_sequence)
-        // Gaps and duplicates are handled at the call site with state access
         if sequence < self.expected_sequence {
             return Err(StateMachineError::SequenceRegression {
                 expected: self.expected_sequence,
@@ -302,7 +355,15 @@ impl ExecutionStateMachine {
             .into());
         }
 
-        // sequence >= expected_sequence is valid here (gaps and normal handled in process_event)
+        if sequence > self.expected_sequence {
+            return Err(StateMachineError::SequenceGap {
+                expected: self.expected_sequence,
+                actual: sequence,
+            }
+            .into());
+        }
+
+        // sequence == expected_sequence is valid
         Ok(())
     }
 
@@ -330,11 +391,24 @@ impl ExecutionStateMachine {
         match envelope.event_type.as_str() {
             // Execution lifecycle events
             "EXECUTION.STATE_CHANGED" => {
-                if let Some(new_status_str) = envelope.payload.get("status").and_then(|v| v.as_str())
+                if let Some(new_status_str) =
+                    envelope.payload.get("status").and_then(|v| v.as_str())
                 {
                     let new_status = new_status_str
                         .parse::<ExecutionStatus>()
                         .map_err(|e| anyhow::anyhow!("Failed to parse status: {}", e))?;
+
+                    // Prevent state regression from terminal states (stale events)
+                    let is_terminal = matches!(
+                        state.status,
+                        ExecutionStatus::Completed
+                            | ExecutionStatus::Failed
+                            | ExecutionStatus::Cancelled
+                    );
+                    if is_terminal && new_status != state.status {
+                        // Ignore stale event - don't transition from terminal state
+                        return Ok(transitions);
+                    }
 
                     if new_status != state.status {
                         transitions.push(StateTransition::StatusChanged {
@@ -400,17 +474,29 @@ impl ExecutionStateMachine {
             }
 
             "APPROVAL.RESOLVED" => {
+                let decision = envelope
+                    .payload
+                    .get("decision")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+
                 state.pending_approval = false;
                 let approval_id = state.pending_approval_id.take();
                 state.pending_approval_payload = None;
+
+                // If approval was allowed and we're paused, resume execution
+                if decision == "allow" && state.status == ExecutionStatus::Paused {
+                    transitions.push(StateTransition::StatusChanged {
+                        from: state.status,
+                        to: ExecutionStatus::Running,
+                    });
+                    state.status = ExecutionStatus::Running;
+                }
+
                 transitions.push(StateTransition::ApprovalResolved {
                     approval_id: approval_id.unwrap_or_default(),
-                    decision: envelope
-                        .payload
-                        .get("decision")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown")
-                        .to_string(),
+                    decision,
                 });
             }
 
@@ -627,31 +713,49 @@ impl ExecutionStateMachine {
 
             "ASSISTANT.TOKEN" => {
                 if let Some(token) = envelope.payload.get("token").and_then(|v| v.as_str()) {
-                    state.assistant_buffer.push_str(token);
-                    transitions.push(StateTransition::AssistantToken {
-                        token: token.to_string(),
-                        sequence_number: envelope
-                            .payload
-                            .get("sequence_number")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
-                    });
+                    let token_seq = envelope
+                        .payload
+                        .get("sequence_number")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+
+                    // Check for duplicate token sequence
+                    if state.processed_token_sequences.contains(&token_seq) {
+                        // Duplicate token - ignore silently (idempotent)
+                        return Ok(transitions);
+                    }
+
+                    // Buffer the token
+                    state.token_buffer.insert(token_seq, token.to_string());
+
+                    // Process buffered tokens in order
+                    while let Some(buffered_token) =
+                        state.token_buffer.remove(&state.next_token_sequence)
+                    {
+                        state.assistant_buffer.push_str(&buffered_token);
+                        state
+                            .processed_token_sequences
+                            .insert(state.next_token_sequence);
+                        transitions.push(StateTransition::AssistantToken {
+                            token: buffered_token,
+                            sequence_number: state.next_token_sequence,
+                        });
+                        state.next_token_sequence += 1;
+                    }
                 }
             }
 
             "ASSISTANT.MESSAGE_COMPLETED" => {
-                let content = envelope
+                // Use the event's content as authoritative final content (from backend)
+                // The assistant_buffer is for streaming display during token events
+                let final_content = envelope
                     .payload
                     .get("content")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                // Use buffered content if available, otherwise use from event
-                let final_content = if state.assistant_buffer.is_empty() {
-                    content
-                } else {
-                    std::mem::take(&mut state.assistant_buffer)
-                };
+                // Clear the streaming buffer since we have the final content
+                state.assistant_buffer.clear();
                 transitions.push(StateTransition::AssistantMessageCompleted {
                     content: final_content,
                     finish_reason: envelope
@@ -660,11 +764,7 @@ impl ExecutionStateMachine {
                         .and_then(|v| v.as_str())
                         .unwrap_or("stop")
                         .to_string(),
-                    usage: envelope
-                        .payload
-                        .get("usage")
-                        .cloned()
-                        .unwrap_or_default(),
+                    usage: envelope.payload.get("usage").cloned().unwrap_or_default(),
                 });
             }
 
@@ -815,55 +915,41 @@ pub enum StateTransition {
 /// Summarize payload for display
 fn summarize_payload(event_type: &str, payload: &serde_json::Value) -> String {
     match event_type {
-        "EXECUTION.STATE_CHANGED" => {
-            payload
-                .get("status")
-                .and_then(|v| v.as_str())
-                .map(|s| format!("status: {}", s))
-                .unwrap_or_else(|| "state changed".to_string())
-        }
-        "APPROVAL.REQUESTED" => {
-            payload
-                .get("approval_id")
-                .and_then(|v| v.as_str())
-                .map(|s| format!("approval: {}", s))
-                .unwrap_or_else(|| "approval requested".to_string())
-        }
-        "SEARCH.STARTED" => {
-            payload
-                .get("query")
-                .and_then(|v| v.as_str())
-                .map(|s| format!("search: {}", truncate(s, 50)))
-                .unwrap_or_else(|| "search started".to_string())
-        }
-        "SEARCH.COMPLETED" => {
-            payload
-                .get("result_count")
-                .and_then(|v| v.as_u64())
-                .map(|c| format!("{} results", c))
-                .unwrap_or_else(|| "search completed".to_string())
-        }
-        "FILE.READ_COMPLETED" => {
-            payload
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(|s| format!("read: {}", s))
-                .unwrap_or_else(|| "file read".to_string())
-        }
-        "FILE.WRITE_COMPLETED" => {
-            payload
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(|s| format!("write: {}", s))
-                .unwrap_or_else(|| "file write".to_string())
-        }
-        "ASSISTANT.MESSAGE_STARTED" => {
-            payload
-                .get("model_id")
-                .and_then(|v| v.as_str())
-                .map(|s| format!("assistant: {}", s))
-                .unwrap_or_else(|| "assistant started".to_string())
-        }
+        "EXECUTION.STATE_CHANGED" => payload
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(|s| format!("status: {}", s))
+            .unwrap_or_else(|| "state changed".to_string()),
+        "APPROVAL.REQUESTED" => payload
+            .get("approval_id")
+            .and_then(|v| v.as_str())
+            .map(|s| format!("approval: {}", s))
+            .unwrap_or_else(|| "approval requested".to_string()),
+        "SEARCH.STARTED" => payload
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(|s| format!("search: {}", truncate(s, 50)))
+            .unwrap_or_else(|| "search started".to_string()),
+        "SEARCH.COMPLETED" => payload
+            .get("result_count")
+            .and_then(|v| v.as_u64())
+            .map(|c| format!("{} results", c))
+            .unwrap_or_else(|| "search completed".to_string()),
+        "FILE.READ_COMPLETED" => payload
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|s| format!("read: {}", s))
+            .unwrap_or_else(|| "file read".to_string()),
+        "FILE.WRITE_COMPLETED" => payload
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|s| format!("write: {}", s))
+            .unwrap_or_else(|| "file write".to_string()),
+        "ASSISTANT.MESSAGE_STARTED" => payload
+            .get("model_id")
+            .and_then(|v| v.as_str())
+            .map(|s| format!("assistant: {}", s))
+            .unwrap_or_else(|| "assistant started".to_string()),
         "ASSISTANT.TOKEN" => "token".to_string(),
         "ASSISTANT.MESSAGE_COMPLETED" => "assistant completed".to_string(),
         _ => format!("{} event", event_type),
@@ -893,12 +979,30 @@ mod tests {
 
     #[test]
     fn test_execution_status_parsing() {
-        assert_eq!("created".parse::<ExecutionStatus>().unwrap(), ExecutionStatus::Created);
-        assert_eq!("running".parse::<ExecutionStatus>().unwrap(), ExecutionStatus::Running);
-        assert_eq!("waiting_approval".parse::<ExecutionStatus>().unwrap(), ExecutionStatus::WaitingApproval);
-        assert_eq!("completed".parse::<ExecutionStatus>().unwrap(), ExecutionStatus::Completed);
-        assert_eq!("failed".parse::<ExecutionStatus>().unwrap(), ExecutionStatus::Failed);
-        assert_eq!("cancelled".parse::<ExecutionStatus>().unwrap(), ExecutionStatus::Cancelled);
+        assert_eq!(
+            "created".parse::<ExecutionStatus>().unwrap(),
+            ExecutionStatus::Created
+        );
+        assert_eq!(
+            "running".parse::<ExecutionStatus>().unwrap(),
+            ExecutionStatus::Running
+        );
+        assert_eq!(
+            "waiting_approval".parse::<ExecutionStatus>().unwrap(),
+            ExecutionStatus::WaitingApproval
+        );
+        assert_eq!(
+            "completed".parse::<ExecutionStatus>().unwrap(),
+            ExecutionStatus::Completed
+        );
+        assert_eq!(
+            "failed".parse::<ExecutionStatus>().unwrap(),
+            ExecutionStatus::Failed
+        );
+        assert_eq!(
+            "cancelled".parse::<ExecutionStatus>().unwrap(),
+            ExecutionStatus::Cancelled
+        );
         assert!("unknown".parse::<ExecutionStatus>().is_err());
     }
 
@@ -922,7 +1026,9 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
@@ -943,7 +1049,9 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
@@ -958,6 +1066,12 @@ mod tests {
             event_type: "EXECUTION.STATE_CHANGED".to_string(),
             payload: json!({"status": "running"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let transitions = sm.process_event(envelope).unwrap();
         assert_eq!(transitions.len(), 0); // No status change (same status)
@@ -974,14 +1088,16 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
         };
         sm.initialize_from_response(response).unwrap();
 
-        // Skip to sequence 3 (gap)
+        // Skip to sequence 3 (gap) - should trigger Resynchronized transition, not error
         let envelope = EventEnvelope {
             sequence: 3,
             execution_id: "exec-123".to_string(),
@@ -989,12 +1105,25 @@ mod tests {
             event_type: "EXECUTION.STATE_CHANGED".to_string(),
             payload: json!({"status": "running"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let result = sm.process_event(envelope);
-        assert!(result.is_err());
+        // Gap should produce Resynchronized transition, not error
+        assert!(result.is_ok());
+        let transitions = result.unwrap();
+        assert_eq!(transitions.len(), 1);
         assert!(matches!(
-            result.unwrap_err().downcast_ref::<StateMachineError>(),
-            Some(StateMachineError::SequenceGap { expected: 1, actual: 3 })
+            &transitions[0],
+            StateTransition::Resynchronized {
+                expected: 1,
+                actual: 3,
+                ..
+            }
         ));
     }
 
@@ -1008,7 +1137,9 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
@@ -1023,10 +1154,16 @@ mod tests {
             event_type: "EXECUTION.STATE_CHANGED".to_string(),
             payload: json!({"status": "running"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         sm.process_event(envelope1).unwrap();
 
-        // Try to process sequence 1 again (regression)
+        // Try to process sequence 1 again (duplicate) - should be idempotently ignored, not error
         let envelope2 = EventEnvelope {
             sequence: 1,
             execution_id: "exec-123".to_string(),
@@ -1034,13 +1171,18 @@ mod tests {
             event_type: "EXECUTION.STATE_CHANGED".to_string(),
             payload: json!({"status": "running"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let result = sm.process_event(envelope2);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err().downcast_ref::<StateMachineError>(),
-            Some(StateMachineError::SequenceRegression { expected: 2, actual: 1 })
-        ));
+        // Duplicate sequence should be idempotently ignored (empty transitions), not error
+        assert!(result.is_ok());
+        let transitions = result.unwrap();
+        assert!(transitions.is_empty());
     }
 
     #[test]
@@ -1053,7 +1195,9 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
@@ -1068,10 +1212,22 @@ mod tests {
             event_type: "EXECUTION.COMPLETED".to_string(),
             payload: json!({}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let transitions = sm.process_event(envelope).unwrap();
         assert_eq!(transitions.len(), 1);
-        assert!(matches!(transitions[0], StateTransition::StatusChanged { from: ExecutionStatus::Running, to: ExecutionStatus::Completed }));
+        assert!(matches!(
+            transitions[0],
+            StateTransition::StatusChanged {
+                from: ExecutionStatus::Running,
+                to: ExecutionStatus::Completed
+            }
+        ));
         assert!(sm.is_terminal());
     }
 
@@ -1085,7 +1241,9 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
@@ -1100,10 +1258,19 @@ mod tests {
             event_type: "APPROVAL.REQUESTED".to_string(),
             payload: json!({"approval_id": "approval-123", "tool": "file_write", "path": "/tmp/test.txt"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let transitions = sm.process_event(envelope1).unwrap();
         assert_eq!(transitions.len(), 1);
-        assert!(matches!(transitions[0], StateTransition::ApprovalRequested { .. }));
+        assert!(matches!(
+            transitions[0],
+            StateTransition::ApprovalRequested { .. }
+        ));
         assert!(sm.state().unwrap().pending_approval);
 
         // Approval resolved
@@ -1114,10 +1281,18 @@ mod tests {
             event_type: "APPROVAL.RESOLVED".to_string(),
             payload: json!({"approval_id": "approval-123", "decision": "allow"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let transitions = sm.process_event(envelope2).unwrap();
         assert_eq!(transitions.len(), 1);
-        assert!(matches!(transitions[0], StateTransition::ApprovalResolved { ref decision, .. } if decision == "allow"));
+        assert!(
+            matches!(transitions[0], StateTransition::ApprovalResolved { ref decision, .. } if decision == "allow")
+        );
         assert!(!sm.state().unwrap().pending_approval);
     }
 
@@ -1131,7 +1306,9 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
@@ -1146,10 +1323,18 @@ mod tests {
             event_type: "ASSISTANT.MESSAGE_STARTED".to_string(),
             payload: json!({"model_id": "gpt-4o", "provider_id": "openai", "request_id": "req-123"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let transitions = sm.process_event(envelope1).unwrap();
         assert_eq!(transitions.len(), 1);
-        assert!(matches!(transitions[0], StateTransition::AssistantMessageStarted { ref model_id, .. } if model_id == "gpt-4o"));
+        assert!(
+            matches!(transitions[0], StateTransition::AssistantMessageStarted { ref model_id, .. } if model_id == "gpt-4o")
+        );
 
         // Token 1
         let envelope2 = EventEnvelope {
@@ -1159,10 +1344,18 @@ mod tests {
             event_type: "ASSISTANT.TOKEN".to_string(),
             payload: json!({"token": "Hello", "sequence_number": 1, "request_id": "req-123"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let transitions = sm.process_event(envelope2).unwrap();
         assert_eq!(transitions.len(), 1);
-        assert!(matches!(transitions[0], StateTransition::AssistantToken { ref token, .. } if token == "Hello"));
+        assert!(
+            matches!(transitions[0], StateTransition::AssistantToken { ref token, .. } if token == "Hello")
+        );
 
         // Token 2
         let envelope3 = EventEnvelope {
@@ -1172,10 +1365,18 @@ mod tests {
             event_type: "ASSISTANT.TOKEN".to_string(),
             payload: json!({"token": " world", "sequence_number": 2, "request_id": "req-123"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let transitions = sm.process_event(envelope3).unwrap();
         assert_eq!(transitions.len(), 1);
-        assert!(matches!(transitions[0], StateTransition::AssistantToken { ref token, .. } if token == " world"));
+        assert!(
+            matches!(transitions[0], StateTransition::AssistantToken { ref token, .. } if token == " world")
+        );
 
         // Message completed
         let envelope4 = EventEnvelope {
@@ -1185,10 +1386,18 @@ mod tests {
             event_type: "ASSISTANT.MESSAGE_COMPLETED".to_string(),
             payload: json!({"content": "Hello world", "finish_reason": "stop", "usage": {"prompt_tokens": 10, "completion_tokens": 5}, "request_id": "req-123"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let transitions = sm.process_event(envelope4).unwrap();
         assert_eq!(transitions.len(), 1);
-        assert!(matches!(transitions[0], StateTransition::AssistantMessageCompleted { ref content, .. } if content == "Hello world"));
+        assert!(
+            matches!(transitions[0], StateTransition::AssistantMessageCompleted { ref content, .. } if content == "Hello world")
+        );
     }
 
     #[test]
@@ -1201,7 +1410,9 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
@@ -1217,6 +1428,12 @@ mod tests {
                 event_type: "EXECUTION.STATE_CHANGED".to_string(),
                 payload: json!({"status": "running"}),
                 timestamp: Utc::now(),
+                protocol_version: "1.0".to_string(),
+                status: None,
+                subsystem: None,
+                workflow_id: None,
+                trace_id: None,
+                task_id: None,
             };
             sm.process_event(envelope).unwrap();
         }
@@ -1230,7 +1447,14 @@ mod tests {
         };
         let transitions = sm.process_resync(signal).unwrap();
         assert_eq!(transitions.len(), 1);
-        assert!(matches!(transitions[0], StateTransition::Resynchronized { expected: 6, actual: 10, .. }));
+        assert!(matches!(
+            transitions[0],
+            StateTransition::Resynchronized {
+                expected: 6,
+                actual: 10,
+                ..
+            }
+        ));
         assert_eq!(sm.expected_sequence(), 11);
     }
 
@@ -1244,7 +1468,9 @@ mod tests {
             session_id: "sess-123".to_string(),
             pending_approval: false,
             result_available: false,
-            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap().into(),
+            created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                .unwrap()
+                .into(),
             updated_at: None,
             completed_at: None,
             error: None,
@@ -1259,6 +1485,12 @@ mod tests {
             event_type: "EXECUTION.STATE_CHANGED".to_string(),
             payload: json!({"status": "running", "protocol_version": "1.0"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let result = sm.process_event(envelope);
         assert!(result.is_ok());
@@ -1271,6 +1503,12 @@ mod tests {
             event_type: "EXECUTION.STATE_CHANGED".to_string(),
             payload: json!({"status": "running", "protocol_version": "2.0"}),
             timestamp: Utc::now(),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let result = sm.process_event(envelope2);
         assert!(result.is_err());
