@@ -3,27 +3,40 @@
 //! These tests verify the execution state machine correctly handles protocol events,
 //! validates sequence numbers, manages approval flow, and handles resynchronization.
 
+use chrono::{DateTime, Utc};
 use rust_tui::protocol::{
     ApprovalDecision, ApprovalDecisionRequest, EventEnvelope, ExecutionStateResponse,
 };
-use rust_tui::state::{
-    ExecutionState, ExecutionStateMachine, ExecutionStatus, StateTransition,
-};
-use chrono::{DateTime, Utc};
+use rust_tui::state::{ExecutionState, ExecutionStateMachine, ExecutionStatus, StateTransition};
 use serde_json::json;
 use std::str::FromStr;
 
 #[test]
 fn test_status_parsing_from_string() {
-    assert_eq!(ExecutionStatus::from_str("created"), Ok(ExecutionStatus::Created));
-    assert_eq!(ExecutionStatus::from_str("running"), Ok(ExecutionStatus::Running));
+    assert_eq!(
+        ExecutionStatus::from_str("created"),
+        Ok(ExecutionStatus::Created)
+    );
+    assert_eq!(
+        ExecutionStatus::from_str("running"),
+        Ok(ExecutionStatus::Running)
+    );
     assert_eq!(
         ExecutionStatus::from_str("waiting_approval"),
         Ok(ExecutionStatus::WaitingApproval)
     );
-    assert_eq!(ExecutionStatus::from_str("completed"), Ok(ExecutionStatus::Completed));
-    assert_eq!(ExecutionStatus::from_str("failed"), Ok(ExecutionStatus::Failed));
-    assert_eq!(ExecutionStatus::from_str("cancelled"), Ok(ExecutionStatus::Cancelled));
+    assert_eq!(
+        ExecutionStatus::from_str("completed"),
+        Ok(ExecutionStatus::Completed)
+    );
+    assert_eq!(
+        ExecutionStatus::from_str("failed"),
+        Ok(ExecutionStatus::Failed)
+    );
+    assert_eq!(
+        ExecutionStatus::from_str("cancelled"),
+        Ok(ExecutionStatus::Cancelled)
+    );
     assert_eq!(
         ExecutionStatus::from_str("unknown"),
         Err("Unknown execution status: unknown".to_string())
@@ -107,6 +120,12 @@ fn test_initialize_sets_earliest_latest() {
             timestamp: DateTime::parse_from_rfc3339("2024-01-01T12:01:00Z")
                 .unwrap()
                 .with_timezone(&Utc),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         },
         EventEnvelope {
             sequence: 2,
@@ -117,6 +136,12 @@ fn test_initialize_sets_earliest_latest() {
             timestamp: DateTime::parse_from_rfc3339("2024-01-01T12:02:00Z")
                 .unwrap()
                 .with_timezone(&Utc),
+            protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         },
     ];
 
@@ -143,7 +168,11 @@ fn test_sequence_validation_normal_increment() {
     machine.initialize_from_response(response).unwrap();
 
     // First event at sequence 1
-    let events = vec![create_envelope(1, "EXECUTION.STATE_CHANGED", json!({"status": "running"}))];
+    let events = vec![create_envelope(
+        1,
+        "EXECUTION.STATE_CHANGED",
+        json!({"status": "running"}),
+    )];
     let mut transitions = Vec::new();
     for event in events {
         transitions.extend(machine.process_event(event).unwrap());
@@ -151,7 +180,11 @@ fn test_sequence_validation_normal_increment() {
     assert_eq!(machine.state().unwrap().last_sequence, 1);
 
     // Next event at sequence 2
-    let events = vec![create_envelope(2, "SEARCH.STARTED", json!({"query": "test"}))];
+    let events = vec![create_envelope(
+        2,
+        "SEARCH.STARTED",
+        json!({"query": "test"}),
+    )];
     let mut transitions = Vec::new();
     for event in events {
         transitions.extend(machine.process_event(event).unwrap());
@@ -166,7 +199,11 @@ fn test_sequence_gap_detection_triggers_resync() {
     machine.initialize_from_response(response).unwrap();
 
     // First event at sequence 1
-    let events = vec![create_envelope(1, "EXECUTION.STATE_CHANGED", json!({"status": "running"}))];
+    let events = vec![create_envelope(
+        1,
+        "EXECUTION.STATE_CHANGED",
+        json!({"status": "running"}),
+    )];
     let mut transitions = Vec::new();
     for event in events {
         transitions.extend(machine.process_event(event).unwrap());
@@ -174,7 +211,11 @@ fn test_sequence_gap_detection_triggers_resync() {
     assert_eq!(machine.state().unwrap().last_sequence, 1);
 
     // Gap: next event at sequence 5 (gap > 1)
-    let events = vec![create_envelope(5, "SEARCH.STARTED", json!({"query": "test"}))];
+    let events = vec![create_envelope(
+        5,
+        "SEARCH.STARTED",
+        json!({"query": "test"}),
+    )];
     let mut transitions = Vec::new();
     for event in events {
         transitions.extend(machine.process_event(event).unwrap());
@@ -184,9 +225,15 @@ fn test_sequence_gap_detection_triggers_resync() {
     let resync = transitions
         .iter()
         .find(|t| matches!(t, StateTransition::Resynchronized { .. }));
-    assert!(resync.is_some(), "Expected Resynchronized transition for gap > 1");
+    assert!(
+        resync.is_some(),
+        "Expected Resynchronized transition for gap > 1"
+    );
 
-    if let StateTransition::Resynchronized { expected, actual, .. } = resync.unwrap() {
+    if let StateTransition::Resynchronized {
+        expected, actual, ..
+    } = resync.unwrap()
+    {
         assert_eq!(*expected, 2);
         assert_eq!(*actual, 5);
     } else {
@@ -204,7 +251,11 @@ fn test_sequence_regression_detection() {
     machine.initialize_from_response(response).unwrap();
 
     // First event at sequence 1
-    let events = vec![create_envelope(1, "EXECUTION.STATE_CHANGED", json!({"status": "running"}))];
+    let events = vec![create_envelope(
+        1,
+        "EXECUTION.STATE_CHANGED",
+        json!({"status": "running"}),
+    )];
     let mut transitions = Vec::new();
     for event in events {
         transitions.extend(machine.process_event(event).unwrap());
@@ -212,7 +263,11 @@ fn test_sequence_regression_detection() {
     assert_eq!(machine.state().unwrap().last_sequence, 1);
 
     // Next event at sequence 5
-    let events = vec![create_envelope(5, "SEARCH.STARTED", json!({"query": "test"}))];
+    let events = vec![create_envelope(
+        5,
+        "SEARCH.STARTED",
+        json!({"query": "test"}),
+    )];
     let mut transitions = Vec::new();
     for event in events {
         transitions.extend(machine.process_event(event).unwrap());
@@ -313,9 +368,9 @@ fn test_approval_resolved_allow() {
     let mut transitions = Vec::new();
     transitions.extend(machine.process_event(event).unwrap());
 
-    let resolved = transitions
-        .iter()
-        .find(|t| matches!(t, StateTransition::ApprovalResolved { decision, .. } if decision == "allow"));
+    let resolved = transitions.iter().find(
+        |t| matches!(t, StateTransition::ApprovalResolved { decision, .. } if decision == "allow"),
+    );
     assert!(resolved.is_some());
 
     let state = machine.state().unwrap();
@@ -346,9 +401,9 @@ fn test_approval_resolved_deny() {
     let mut transitions = Vec::new();
     transitions.extend(machine.process_event(event).unwrap());
 
-    let resolved = transitions
-        .iter()
-        .find(|t| matches!(t, StateTransition::ApprovalResolved { decision, .. } if decision == "deny"));
+    let resolved = transitions.iter().find(
+        |t| matches!(t, StateTransition::ApprovalResolved { decision, .. } if decision == "deny"),
+    );
     assert!(resolved.is_some());
 
     let state = machine.state().unwrap();
@@ -415,7 +470,9 @@ fn test_search_started_transition() {
         .find(|t| matches!(t, StateTransition::SearchStarted { .. }));
     assert!(search_started.is_some());
 
-    let Some(StateTransition::SearchStarted { query, .. }) = search_started else { return; };
+    let Some(StateTransition::SearchStarted { query, .. }) = search_started else {
+        return;
+    };
     assert_eq!(query, "rust");
 }
 
@@ -444,7 +501,9 @@ fn test_search_completed_transition() {
         .find(|t| matches!(t, StateTransition::SearchCompleted { .. }));
     assert!(completed.is_some());
 
-    let Some(StateTransition::SearchCompleted { result_count, .. }) = completed else { return; };
+    let Some(StateTransition::SearchCompleted { result_count, .. }) = completed else {
+        return;
+    };
     assert_eq!(*result_count, 1);
 }
 
@@ -473,7 +532,9 @@ fn test_search_failed_transition() {
         .find(|t| matches!(t, StateTransition::SearchFailed { .. }));
     assert!(failed.is_some());
 
-    let Some(StateTransition::SearchFailed { error_message, .. }) = failed else { return; };
+    let Some(StateTransition::SearchFailed { error_message, .. }) = failed else {
+        return;
+    };
     assert_eq!(error_message, "No results");
 }
 
@@ -506,7 +567,9 @@ fn test_file_read_completed_transition() {
         .find(|t| matches!(t, StateTransition::FileReadCompleted { .. }));
     assert!(read_completed.is_some());
 
-    let Some(StateTransition::FileReadCompleted { path, .. }) = read_completed else { return; };
+    let Some(StateTransition::FileReadCompleted { path, .. }) = read_completed else {
+        return;
+    };
     assert_eq!(path, "/test/file.txt");
 }
 
@@ -533,7 +596,14 @@ fn test_file_write_completed_transition() {
         .find(|t| matches!(t, StateTransition::FileWriteCompleted { .. }));
     assert!(write_completed.is_some());
 
-    let Some(StateTransition::FileWriteCompleted { path, bytes_written, .. }) = write_completed else { return; };
+    let Some(StateTransition::FileWriteCompleted {
+        path,
+        bytes_written,
+        ..
+    }) = write_completed
+    else {
+        return;
+    };
     assert_eq!(path, "/test/file.txt");
     assert_eq!(*bytes_written, 100);
 }
@@ -564,7 +634,9 @@ fn test_assistant_message_started_transition() {
         .find(|t| matches!(t, StateTransition::AssistantMessageStarted { .. }));
     assert!(started.is_some());
 
-    let Some(StateTransition::AssistantMessageStarted { model_id, .. }) = started else { return; };
+    let Some(StateTransition::AssistantMessageStarted { model_id, .. }) = started else {
+        return;
+    };
     assert_eq!(model_id, "gpt-4");
 }
 
@@ -650,7 +722,9 @@ fn test_assistant_error_transition() {
         .find(|t| matches!(t, StateTransition::AssistantError { .. }));
     assert!(error.is_some());
 
-    let Some(StateTransition::AssistantError { error_message, .. }) = error else { return; };
+    let Some(StateTransition::AssistantError { error_message, .. }) = error else {
+        return;
+    };
     assert_eq!(error_message, "Rate limit exceeded");
 }
 
@@ -677,7 +751,9 @@ fn test_execution_state_changed_running_to_completed() {
         .find(|t| matches!(t, StateTransition::StatusChanged { .. }));
     assert!(status_changed.is_some());
 
-    let Some(StateTransition::StatusChanged { from, to }) = status_changed else { return; };
+    let Some(StateTransition::StatusChanged { from, to }) = status_changed else {
+        return;
+    };
     assert_eq!(*from, ExecutionStatus::Running);
     assert_eq!(*to, ExecutionStatus::Completed);
 
@@ -703,7 +779,9 @@ fn test_execution_state_changed_to_failed() {
         .find(|t| matches!(t, StateTransition::StatusChanged { .. }));
     assert!(status_changed.is_some());
 
-    let Some(StateTransition::StatusChanged { from, to }) = status_changed else { return; };
+    let Some(StateTransition::StatusChanged { from, to }) = status_changed else {
+        return;
+    };
     assert_eq!(*from, ExecutionStatus::Running);
     assert_eq!(*to, ExecutionStatus::Failed);
 
@@ -794,7 +872,10 @@ fn test_approval_requested_event() {
     let transitions = machine.process_event(event).unwrap();
 
     // Should generate ApprovalRequested transition
-    assert!(matches!(transitions[0], StateTransition::ApprovalRequested { .. }));
+    assert!(matches!(
+        transitions[0],
+        StateTransition::ApprovalRequested { .. }
+    ));
 
     let state = machine.state().unwrap();
     assert!(state.pending_approval);
@@ -824,7 +905,9 @@ fn test_approval_resolved_allow_event() {
     let transitions = machine.process_event(event2).unwrap();
 
     // Should generate ApprovalResolved transition
-    assert!(matches!(transitions[0], StateTransition::ApprovalResolved { ref decision, .. } if decision == "allow"));
+    assert!(
+        matches!(transitions[0], StateTransition::ApprovalResolved { ref decision, .. } if decision == "allow")
+    );
 
     let state = machine.state().unwrap();
     assert!(!state.pending_approval);
@@ -853,7 +936,9 @@ fn test_approval_resolved_deny_event() {
     let transitions = machine.process_event(event2).unwrap();
 
     // Should generate ApprovalResolved transition with deny
-    assert!(matches!(transitions[0], StateTransition::ApprovalResolved { ref decision, .. } if decision == "deny"));
+    assert!(
+        matches!(transitions[0], StateTransition::ApprovalResolved { ref decision, .. } if decision == "deny")
+    );
 
     let state = machine.state().unwrap();
     assert!(!state.pending_approval);
@@ -880,11 +965,7 @@ fn create_test_response(execution_id: &str, status: &str) -> ExecutionStateRespo
     }
 }
 
-fn create_envelope(
-    sequence: u64,
-    event_type: &str,
-    payload: serde_json::Value,
-) -> EventEnvelope {
+fn create_envelope(sequence: u64, event_type: &str, payload: serde_json::Value) -> EventEnvelope {
     EventEnvelope {
         sequence,
         execution_id: "exec-1".to_string(),
@@ -894,5 +975,11 @@ fn create_envelope(
         timestamp: DateTime::parse_from_rfc3339("2024-01-01T12:00:00Z")
             .unwrap()
             .with_timezone(&Utc),
+        protocol_version: "1.0".to_string(),
+        status: None,
+        subsystem: None,
+        workflow_id: None,
+        trace_id: None,
+        task_id: None,
     }
 }

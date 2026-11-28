@@ -1,5 +1,4 @@
 /// Parity test fixtures loader for Rust/ratatui TUI.
-
 use crate::protocol::{EventEnvelope, PROTOCOL_VERSION};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -152,7 +151,10 @@ pub fn fixture_event_to_envelope(
     execution_id: &str,
     session_id: &str,
 ) -> EventEnvelope {
-    let timestamp = event.timestamp.parse::<DateTime<Utc>>().unwrap_or_else(|_| Utc::now());
+    let timestamp = event
+        .timestamp
+        .parse::<DateTime<Utc>>()
+        .unwrap_or_else(|_| Utc::now());
 
     EventEnvelope {
         sequence: event.sequence,
@@ -161,11 +163,19 @@ pub fn fixture_event_to_envelope(
         event_type: event.event_type.clone(),
         payload: event.payload.clone(),
         timestamp,
+        protocol_version: "1.0".to_string(),
+        status: None,
+        subsystem: None,
+        workflow_id: None,
+        trace_id: None,
+        task_id: None,
     }
 }
 
 /// Load a parity fixture by scenario name (e.g., "01_ordinary_assistant_response").
-pub fn load_parity_fixture(scenario_name: &str) -> Result<ParityFixture, Box<dyn std::error::Error>> {
+pub fn load_parity_fixture(
+    scenario_name: &str,
+) -> Result<ParityFixture, Box<dyn std::error::Error>> {
     let fixtures_dir = get_fixtures_dir();
     let fixture_path = fixtures_dir.join(format!("{}.json", scenario_name));
 
@@ -189,7 +199,9 @@ pub fn load_parity_fixture(scenario_name: &str) -> Result<ParityFixture, Box<dyn
 }
 
 /// Load a parity fixture from a specific path.
-pub fn load_parity_fixture_from_path(path: &Path) -> Result<ParityFixture, Box<dyn std::error::Error>> {
+pub fn load_parity_fixture_from_path(
+    path: &Path,
+) -> Result<ParityFixture, Box<dyn std::error::Error>> {
     let content = fs::read_to_string(path)?;
     let fixture: ParityFixture = serde_json::from_str(&content)?;
     Ok(fixture)
@@ -242,7 +254,12 @@ fn get_fixtures_dir() -> PathBuf {
     // Try to find the fixtures directory relative to the crate root
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // From clients/rust-tui -> go up 2 levels to Samaktha root, then tests/fixtures/parity
-    manifest_dir.join("..").join("..").join("tests").join("fixtures").join("parity")
+    manifest_dir
+        .join("..")
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join("parity")
 }
 
 /// Validation result for expected outcomes.
@@ -356,7 +373,9 @@ pub fn validate_expected_outcomes(
             .filter(|e| e.event_type == "APPROVAL.RESOLVED")
             .collect();
         if let Some(event) = approval_resolved.first() {
-            let actual_decision = event.payload.get("decision")
+            let actual_decision = event
+                .payload
+                .get("decision")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if actual_decision != expected_decision {
@@ -374,9 +393,15 @@ pub fn validate_expected_outcomes(
             .filter(|e| e.event_type == "APPROVAL.RESOLVED")
             .collect();
         if let Some(event) = approval_resolved.first() {
-            let actual_reasons: Vec<String> = event.payload.get("reasons")
+            let actual_reasons: Vec<String> = event
+                .payload
+                .get("reasons")
                 .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
                 .unwrap_or_default();
             if actual_reasons != *expected_reasons {
                 result.add_error(format!(
@@ -397,7 +422,8 @@ pub fn validate_expected_outcomes(
                 && e.payload.get("pending_approval").and_then(|v| v.as_bool()) == Some(false)
         });
         if expected_resumed && !running_after_pause {
-            result.add_error("Expected execution to resume after approval but it didn't".to_string());
+            result
+                .add_error("Expected execution to resume after approval but it didn't".to_string());
         }
     }
 
@@ -418,7 +444,9 @@ pub fn validate_expected_outcomes(
             .filter(|e| e.event_type == "SEARCH.COMPLETED")
             .collect();
         if let Some(event) = search_completed.first() {
-            let actual_count = event.payload.get("result_count")
+            let actual_count = event
+                .payload
+                .get("result_count")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
             if actual_count != expected_count {
@@ -436,7 +464,9 @@ pub fn validate_expected_outcomes(
             .filter(|e| e.event_type == "SEARCH.STARTED")
             .collect();
         if let Some(event) = search_started.first() {
-            let actual_query = event.payload.get("query")
+            let actual_query = event
+                .payload
+                .get("query")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if actual_query != expected_query {
@@ -454,7 +484,9 @@ pub fn validate_expected_outcomes(
             .filter(|e| e.event_type == "SEARCH.STARTED")
             .collect();
         if let Some(event) = search_started.first() {
-            let actual_backend = event.payload.get("backend")
+            let actual_backend = event
+                .payload
+                .get("backend")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if actual_backend != expected_backend {
@@ -502,7 +534,12 @@ pub fn validate_expected_outcomes(
             .collect();
         let total_entries: u64 = list_completed
             .iter()
-            .map(|e| e.payload.get("entry_count").and_then(|v| v.as_u64()).unwrap_or(0))
+            .map(|e| {
+                e.payload
+                    .get("entry_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+            })
             .sum();
         if total_entries != expected_listed {
             result.add_error(format!(
@@ -519,7 +556,12 @@ pub fn validate_expected_outcomes(
             .collect();
         let total_bytes: u64 = write_completed
             .iter()
-            .map(|e| e.payload.get("bytes_written").and_then(|v| v.as_u64()).unwrap_or(0))
+            .map(|e| {
+                e.payload
+                    .get("bytes_written")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+            })
             .sum();
         if total_bytes != expected_bytes {
             result.add_error(format!(
@@ -535,7 +577,9 @@ pub fn validate_expected_outcomes(
             .filter(|e| e.event_type == "FILE.LIST_COMPLETED")
             .collect();
         if let Some(event) = list_completed.last() {
-            let final_entries = event.payload.get("entry_count")
+            let final_entries = event
+                .payload
+                .get("entry_count")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
             if final_entries != expected_entries {
@@ -564,7 +608,9 @@ pub fn validate_expected_outcomes(
             .filter(|e| e.event_type == "EXECUTION.CANCELLED")
             .collect();
         if let Some(event) = cancelled_events.first() {
-            let actual_reason = event.payload.get("reason")
+            let actual_reason = event
+                .payload
+                .get("reason")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if actual_reason != expected_reason {
@@ -587,7 +633,8 @@ pub fn validate_expected_outcomes(
         let mut found_match = false;
         if let Some(event) = search_failed_events.first() {
             let actual_error = event.payload.get("error").cloned().unwrap_or(Value::Null);
-            let actual_code = actual_error.get("code")
+            let actual_code = actual_error
+                .get("code")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if actual_code == expected_code {
@@ -604,7 +651,8 @@ pub fn validate_expected_outcomes(
                 .collect();
             if let Some(event) = failed_events.first() {
                 let actual_error = event.payload.get("error").cloned().unwrap_or(Value::Null);
-                let actual_code = actual_error.get("code")
+                let actual_code = actual_error
+                    .get("code")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 if actual_code != expected_code {
@@ -621,10 +669,12 @@ pub fn validate_expected_outcomes(
     if let Some(expected_tool_failed) = expected.tool_failed {
         let tool_failed_events: Vec<_> = actual_events
             .iter()
-            .filter(|e| matches!(
-                e.event_type.as_str(),
-                "SEARCH.FAILED" | "FILE.READ_FAILED" | "FILE.WRITE_FAILED" | "ASSISTANT.ERROR"
-            ))
+            .filter(|e| {
+                matches!(
+                    e.event_type.as_str(),
+                    "SEARCH.FAILED" | "FILE.READ_FAILED" | "FILE.WRITE_FAILED" | "ASSISTANT.ERROR"
+                )
+            })
             .collect();
         if expected_tool_failed && tool_failed_events.is_empty() {
             result.add_error("Expected tool failure but none occurred".to_string());
@@ -639,7 +689,8 @@ pub fn validate_expected_outcomes(
             .collect();
         if let Some(event) = failed_events.first() {
             let actual_error = event.payload.get("error").cloned().unwrap_or(Value::Null);
-            let actual_retryable = actual_error.get("retryable")
+            let actual_retryable = actual_error
+                .get("retryable")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if actual_retryable != expected_retryable {
@@ -679,7 +730,12 @@ pub fn validate_expected_outcomes(
             .collect();
         let actual_sequences: Vec<u64> = token_events
             .iter()
-            .map(|e| e.payload.get("sequence_number").and_then(|v| v.as_u64()).unwrap_or(0))
+            .map(|e| {
+                e.payload
+                    .get("sequence_number")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+            })
             .collect();
         if actual_sequences != *expected_sequences {
             result.add_error(format!(
@@ -698,7 +754,12 @@ pub fn validate_expected_outcomes(
             .collect();
         let token_sequences: Vec<u64> = token_events
             .iter()
-            .map(|e| e.payload.get("sequence_number").and_then(|v| v.as_u64()).unwrap_or(0))
+            .map(|e| {
+                e.payload
+                    .get("sequence_number")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+            })
             .collect();
 
         // Check for duplicates in processed token sequences
@@ -734,7 +795,12 @@ pub fn validate_expected_outcomes(
                 .collect();
             let token_sequences: Vec<u64> = token_events
                 .iter()
-                .map(|e| e.payload.get("sequence_number").and_then(|v| v.as_u64()).unwrap_or(0))
+                .map(|e| {
+                    e.payload
+                        .get("sequence_number")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                })
                 .collect();
 
             let mut seen = std::collections::HashSet::new();
@@ -757,11 +823,19 @@ pub fn validate_expected_outcomes(
             // Also check that token sequence numbers are unique
             let token_sequences: Vec<u64> = token_events
                 .iter()
-                .map(|e| e.payload.get("sequence_number").and_then(|v| v.as_u64()).unwrap_or(0))
+                .map(|e| {
+                    e.payload
+                        .get("sequence_number")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                })
                 .collect();
 
             let mut seen = std::collections::HashSet::new();
-            let unique_count = token_sequences.iter().filter(|seq| seen.insert(**seq)).count();
+            let unique_count = token_sequences
+                .iter()
+                .filter(|seq| seen.insert(**seq))
+                .count();
 
             if unique_count != token_events.len() {
                 result.add_error("Double counting detected: processed token count exceeds unique sequence numbers".to_string());
@@ -779,7 +853,12 @@ pub fn validate_expected_outcomes(
             .collect();
         let actual_sequences: Vec<u64> = token_events
             .iter()
-            .map(|e| e.payload.get("sequence_number").and_then(|v| v.as_u64()).unwrap_or(0))
+            .map(|e| {
+                e.payload
+                    .get("sequence_number")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+            })
             .collect();
 
         // Verify sequences are in order (1, 2, 3, ...)
@@ -803,7 +882,12 @@ pub fn validate_expected_outcomes(
                 .collect();
             let actual_sequences: Vec<u64> = token_events
                 .iter()
-                .map(|e| e.payload.get("sequence_number").and_then(|v| v.as_u64()).unwrap_or(0))
+                .map(|e| {
+                    e.payload
+                        .get("sequence_number")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                })
                 .collect();
 
             // Check that sequences are strictly increasing (no out-of-order in processed output)
@@ -825,7 +909,12 @@ pub fn validate_expected_outcomes(
                 .collect();
             let actual_sequences: Vec<u64> = token_events
                 .iter()
-                .map(|e| e.payload.get("sequence_number").and_then(|v| v.as_u64()).unwrap_or(0))
+                .map(|e| {
+                    e.payload
+                        .get("sequence_number")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                })
                 .collect();
 
             for (i, seq) in actual_sequences.iter().enumerate() {
@@ -870,8 +959,8 @@ mod tests {
 
     #[test]
     fn test_fixture_event_to_envelope() {
-        let fixture = load_parity_fixture("01_ordinary_assistant_response")
-            .expect("Failed to load fixture");
+        let fixture =
+            load_parity_fixture("01_ordinary_assistant_response").expect("Failed to load fixture");
 
         let event = &fixture.events[0];
         let envelope = fixture_event_to_envelope(event, &fixture.execution_id, &fixture.session_id);
@@ -884,11 +973,12 @@ mod tests {
 
     #[test]
     fn test_validate_ordinary_assistant_response() {
-        let fixture = load_parity_fixture("01_ordinary_assistant_response")
-            .expect("Failed to load fixture");
+        let fixture =
+            load_parity_fixture("01_ordinary_assistant_response").expect("Failed to load fixture");
 
         // Convert fixture events to envelopes
-        let envelopes: Vec<_> = fixture.events
+        let envelopes: Vec<_> = fixture
+            .events
             .iter()
             .map(|e| fixture_event_to_envelope(e, &fixture.execution_id, &fixture.session_id))
             .collect();

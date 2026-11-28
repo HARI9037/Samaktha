@@ -76,6 +76,17 @@ pub struct EventEnvelope {
     /// Protocol version of this event (from backend)
     #[serde(default = "default_protocol_version")]
     pub protocol_version: String,
+    /// Optional backend fields - kept as Option to maintain deny_unknown_fields strictness
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsystem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 fn default_protocol_version() -> String {
@@ -470,26 +481,16 @@ pub fn decode_event_envelope(
     sequence: Option<u64>,
     data: &Value,
 ) -> Result<EventEnvelope, ProtocolError> {
-    // Filter data to only include fields that EventEnvelope expects
-    // Backend returns extra fields (status, subsystem, workflow_id, trace_id, task_id)
-    // which cause deny_unknown_fields to fail
     let mut envelope_data = serde_json::Map::new();
 
-    // Extract only the fields EventEnvelope expects
+    // Copy all fields from data (including backend fields like status, subsystem, workflow_id, trace_id, task_id)
     if let Some(obj) = data.as_object() {
         for (key, value) in obj {
-            match key.as_str() {
-                "sequence" | "execution_id" | "session_id" | "event_type" | "payload" | "timestamp" | "protocol_version" => {
-                    envelope_data.insert(key.clone(), value.clone());
-                }
-                _ => {
-                    // Ignore extra fields from backend (status, subsystem, workflow_id, trace_id, task_id)
-                }
-            }
+            envelope_data.insert(key.clone(), value.clone());
         }
     }
 
-    // Ensure required fields are present
+    // Ensure required fields are present (use SSE sequence as fallback)
     if envelope_data.get("sequence").is_none() {
         if let Some(seq) = sequence {
             envelope_data.insert("sequence".to_string(), Value::Number(serde_json::Number::from(seq)));
@@ -514,10 +515,16 @@ pub fn decode_event_envelope(
         envelope_data.insert("timestamp".to_string(), Value::String(Utc::now().to_rfc3339()));
     }
 
+    // Deserialize with deny_unknown_fields - will fail on truly unknown fields
     let envelope: EventEnvelope = serde_json::from_value(Value::Object(envelope_data))
         .map_err(|e| ProtocolError::Deserialization(e.to_string()))?;
 
-    // Validate protocol version
+    // Validate top-level protocol_version on the envelope
+    if !is_supported_version(&envelope.protocol_version) {
+        return Err(ProtocolError::UnsupportedVersion(envelope.protocol_version));
+    }
+
+    // Also validate protocol_version in payload if present (for backward compatibility)
     if let Some(payload_version) = envelope.payload.get("protocol_version") {
         if let Some(version_str) = payload_version.as_str() {
             if !is_supported_version(version_str) {
@@ -635,6 +642,11 @@ mod tests {
             payload: json!({"status": "running"}),
             timestamp: Utc::now(),
             protocol_version: "1.0".to_string(),
+            status: None,
+            subsystem: None,
+            workflow_id: None,
+            trace_id: None,
+            task_id: None,
         };
         let json = serde_json::to_value(&envelope).unwrap();
         let decoded: EventEnvelope = serde_json::from_value(json).unwrap();
@@ -696,5 +708,81 @@ mod tests {
         });
         let result = decode_event_envelope("EXECUTION.STATE_CHANGED", Some(1), &data);
         assert!(matches!(result, Err(ProtocolError::UnsupportedVersion(_))));
+    }
+
+    #[test]
+    fn test_decode_event_envelope_with_backend_fields() {
+        // Real backend event with all backend fields (status, subsystem, workflow_id, trace_id, task_id)
+        let data = json!({
+            "sequence": 1,
+            "execution_id": "exec-123",
+            "session_id": "sess-123",
+            "event_type": "EXECUTION.STATE_CHANGED",
+            "payload": {"status": "running", "protocol_version": "1.0"},
+            "timestamp": "2024-01-01T00:00:00Z",
+            "status": "running",
+            "subsystem": "execution",
+            "workflow_id": "wf-456",
+            "trace_id": "trace-789",
+            "task_id": "task-abc"
+        });
+        let envelope = decode_event_envelope("EXECUTION.STATE_CHANGED", Some(1), &data).unwrap();
+        assert_eq!(envelope.sequence, 1);
+        assert_eq!(envelope.execution_id, "exec-123");
+        assert_eq!(envelope.session_id, "sess-123");
+        assert_eq!(envelope.event_type, "EXECUTION.STATE_CHANGED");
+        assert_eq!(envelope.status, Some("running".to_string()));
+        assert_eq!(envelope.subsystem, Some("execution".to_string()));
+        assert_eq!(envelope.workflow_id, Some("wf-456".to_string()));
+        assert_eq!(envelope.trace_id, Some("trace-789".to_string()));
+        assert_eq!(envelope.task_id, Some("task-abc".to_string()));
+    }
+
+    #[test]
+    fn test_decode_event_envelope_unknown_field_rejected() {
+        // Unknown field in envelope should be rejected due to deny_unknown_fields
+        let data = json!({
+            "sequence": 1,
+            "execution_id": "exec-123",
+            "session_id": "sess-123",
+            "event_type": "EXECUTION.STATE_CHANGED",
+            "payload": {"protocol_version": "1.0"},
+            "timestamp": "2024-01-01T00:00:00Z",
+            "unknown_field": "should_fail"
+        });
+        let result = decode_event_envelope("EXECUTION.STATE_CHANGED", Some(1), &data);
+        assert!(matches!(result, Err(ProtocolError::Deserialization(_))));
+    }
+
+    #[test]
+    fn test_decode_event_envelope_top_level_protocol_version_validation() {
+        // Test that top-level protocol_version is validated
+        let data = json!({
+            "sequence": 1,
+            "execution_id": "exec-123",
+            "session_id": "sess-123",
+            "event_type": "EXECUTION.STATE_CHANGED",
+            "payload": {"protocol_version": "1.0"},
+            "timestamp": "2024-01-01T00:00:00Z",
+            "protocol_version": "2.0"  // Unsupported version at top level
+        });
+        let result = decode_event_envelope("EXECUTION.STATE_CHANGED", Some(1), &data);
+        assert!(matches!(result, Err(ProtocolError::UnsupportedVersion(v)) if v == "2.0"));
+    }
+
+    #[test]
+    fn test_decode_event_envelope_default_protocol_version() {
+        // Test that default protocol_version "1.0" is used when not provided
+        let data = json!({
+            "sequence": 1,
+            "execution_id": "exec-123",
+            "session_id": "sess-123",
+            "event_type": "EXECUTION.STATE_CHANGED",
+            "payload": {"protocol_version": "1.0"},
+            "timestamp": "2024-01-01T00:00:00Z"
+            // No protocol_version field
+        });
+        let envelope = decode_event_envelope("EXECUTION.STATE_CHANGED", Some(1), &data).unwrap();
+        assert_eq!(envelope.protocol_version, "1.0");
     }
 }

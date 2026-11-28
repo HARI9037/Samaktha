@@ -4,12 +4,13 @@
 //! verifying that the actual behavior matches the expected outcomes defined in the fixtures.
 //! This ensures behavioral parity between Python/Textual and Rust/ratatui TUI clients.
 
+use chrono::{DateTime, Utc};
 use rust_tui::protocol::{EventEnvelope, ExecutionStateResponse, PROTOCOL_VERSION};
 use rust_tui::state::{ExecutionStateMachine, ExecutionStatus, StateTransition};
 use rust_tui::test_helpers::parity_fixtures::{
-    load_all_parity_fixtures, load_parity_fixture, fixture_event_to_envelope, validate_expected_outcomes, ValidationResult, ParityFixture,
+    fixture_event_to_envelope, load_all_parity_fixtures, load_parity_fixture,
+    validate_expected_outcomes, ParityFixture, ValidationResult,
 };
-use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 /// Helper to create a test response for initializing the state machine.
@@ -34,7 +35,11 @@ fn create_test_response(execution_id: &str, status: &str) -> ExecutionStateRespo
 fn run_parity_fixture(fixture: &ParityFixture) -> ValidationResult {
     // Initialize state machine based on first event or default
     let mut machine = ExecutionStateMachine::new();
-    let initial_status = if fixture.events.iter().any(|e| e.event_type == "EXECUTION.CREATED") {
+    let initial_status = if fixture
+        .events
+        .iter()
+        .any(|e| e.event_type == "EXECUTION.CREATED")
+    {
         "created"
     } else {
         "running"
@@ -46,11 +51,8 @@ fn run_parity_fixture(fixture: &ParityFixture) -> ValidationResult {
     let mut all_transitions = Vec::new();
 
     for fixture_event in &fixture.events {
-        let envelope = fixture_event_to_envelope(
-            fixture_event,
-            &fixture.execution_id,
-            &fixture.session_id,
-        );
+        let envelope =
+            fixture_event_to_envelope(fixture_event, &fixture.execution_id, &fixture.session_id);
 
         let transitions = machine.process_event(envelope);
         match transitions {
@@ -58,7 +60,10 @@ fn run_parity_fixture(fixture: &ParityFixture) -> ValidationResult {
             Err(e) => {
                 // Some fixtures may intentionally cause errors (e.g., stale events)
                 // We still continue to collect envelopes for validation
-                eprintln!("Warning: Error processing event {}: {}", fixture_event.sequence, e);
+                eprintln!(
+                    "Warning: Error processing event {}: {}",
+                    fixture_event.sequence, e
+                );
             }
         }
     }
@@ -105,16 +110,29 @@ fn run_parity_fixture(fixture: &ParityFixture) -> ValidationResult {
                 timestamp: DateTime::parse_from_rfc3339(&entry.timestamp)
                     .unwrap()
                     .with_timezone(&Utc),
+                protocol_version: "1.0".to_string(),
+                status: None,
+                subsystem: None,
+                workflow_id: None,
+                trace_id: None,
+                task_id: None,
             });
         }
     }
 
     // Then add token events from transitions in processing order (correct sequence_number order)
     for trans in &all_transitions {
-        if let StateTransition::AssistantToken { token, sequence_number } = trans {
+        if let StateTransition::AssistantToken {
+            token,
+            sequence_number,
+        } = trans
+        {
             let mut payload = serde_json::Map::new();
             payload.insert("token".to_string(), Value::String(token.clone()));
-            payload.insert("sequence_number".to_string(), Value::Number((*sequence_number).into()));
+            payload.insert(
+                "sequence_number".to_string(),
+                Value::Number((*sequence_number).into()),
+            );
             processed_events.push(EventEnvelope {
                 sequence: *sequence_number, // Use token sequence as envelope sequence for ordering
                 execution_id: fixture.execution_id.clone(),
@@ -122,6 +140,12 @@ fn run_parity_fixture(fixture: &ParityFixture) -> ValidationResult {
                 event_type: "ASSISTANT.TOKEN".to_string(),
                 payload: Value::Object(payload),
                 timestamp: Utc::now(),
+                protocol_version: "1.0".to_string(),
+                status: None,
+                subsystem: None,
+                workflow_id: None,
+                trace_id: None,
+                task_id: None,
             });
         }
     }
@@ -138,7 +162,10 @@ fn test_parity_all_fixtures() {
     let mut all_errors = Vec::new();
 
     for fixture in &fixtures {
-        eprintln!("Running parity test: {} ({})", fixture.scenario, fixture.description);
+        eprintln!(
+            "Running parity test: {} ({})",
+            fixture.scenario, fixture.description
+        );
         let result = run_parity_fixture(fixture);
 
         if !result.is_ok() {
@@ -155,88 +182,79 @@ fn test_parity_all_fixtures() {
 
 #[test]
 fn test_parity_01_ordinary_assistant_response() {
-    let fixture = load_parity_fixture("01_ordinary_assistant_response")
-        .expect("Failed to load fixture");
+    let fixture =
+        load_parity_fixture("01_ordinary_assistant_response").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_02_search_results_sources() {
-    let fixture = load_parity_fixture("02_search_results_sources")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("02_search_results_sources").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_03_create_then_write_file_context() {
-    let fixture = load_parity_fixture("03_create_then_write_file_context")
-        .expect("Failed to load fixture");
+    let fixture =
+        load_parity_fixture("03_create_then_write_file_context").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_04_approval_allow() {
-    let fixture = load_parity_fixture("04_approval_allow")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("04_approval_allow").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_05_approval_deny() {
-    let fixture = load_parity_fixture("05_approval_deny")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("05_approval_deny").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_06_cancellation() {
-    let fixture = load_parity_fixture("06_cancellation")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("06_cancellation").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_07_provider_tool_failure() {
-    let fixture = load_parity_fixture("07_provider_tool_failure")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("07_provider_tool_failure").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_08_reconnect() {
-    let fixture = load_parity_fixture("08_reconnect")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("08_reconnect").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_09_stale_event() {
-    let fixture = load_parity_fixture("09_stale_event")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("09_stale_event").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_10_duplicate_event() {
-    let fixture = load_parity_fixture("10_duplicate_event")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("10_duplicate_event").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
 
 #[test]
 fn test_parity_11_out_of_order_event() {
-    let fixture = load_parity_fixture("11_out_of_order_event")
-        .expect("Failed to load fixture");
+    let fixture = load_parity_fixture("11_out_of_order_event").expect("Failed to load fixture");
     let result = run_parity_fixture(&fixture);
     result.assert_ok();
 }
@@ -247,7 +265,8 @@ fn test_parity_fixture_events_are_valid_envelopes() {
 
     for fixture in &fixtures {
         for event in &fixture.events {
-            let envelope = fixture_event_to_envelope(event, &fixture.execution_id, &fixture.session_id);
+            let envelope =
+                fixture_event_to_envelope(event, &fixture.execution_id, &fixture.session_id);
 
             // Verify envelope has required fields
             assert_eq!(envelope.sequence, event.sequence);
@@ -262,7 +281,10 @@ fn test_parity_fixture_events_are_valid_envelopes() {
                 "EXECUTION.CREATED" | "EXECUTION.STATE_CHANGED"
             ) {
                 assert_eq!(
-                    envelope.payload.get("protocol_version").and_then(|v| v.as_str()),
+                    envelope
+                        .payload
+                        .get("protocol_version")
+                        .and_then(|v| v.as_str()),
                     Some(PROTOCOL_VERSION)
                 );
             }

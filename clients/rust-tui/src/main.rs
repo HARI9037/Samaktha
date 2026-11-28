@@ -1,16 +1,19 @@
+use anyhow::{Context, Result};
+use clap::{Parser, ValueEnum};
+use crossterm::event::{self, Event};
+use futures::StreamExt;
 /// Main entry point for the Rust TUI client.
 ///
 /// Implements terminal lifecycle, event loop, and integration with
 /// transport layer and state machine for Samaktha protocol v1.0.
-
-use rust_tui::protocol::{ApprovalDecision, ExecutionCreateRequest, ExecutionStateResponse, EventEnvelope, decode_event_envelope};
-use rust_tui::state::{ExecutionStateMachine, StateTransition};
-use rust_tui::transport::{create_transport, Transport, TransportConfig, TransportError, SseEvent};
+use rust_tui::protocol::{
+    decode_event_envelope, ApprovalDecision, EventEnvelope, ExecutionCreateRequest,
+    ExecutionStateResponse,
+};
+use rust_tui::state::ExecutionStateMachine;
+use rust_tui::transport::{create_transport, SseEvent, Transport, TransportError};
 use rust_tui::ui::{Ui, UiAction};
-use futures::StreamExt;
-use anyhow::{Context, Result};
-use clap::{Parser, ValueEnum};
-use crossterm::event::{self, Event};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -101,7 +104,8 @@ impl App {
         self.ui.init()?;
 
         // Negotiate protocol version
-        self.ui.set_status("Negotiating protocol version...".to_string());
+        self.ui
+            .set_status("Negotiating protocol version...".to_string());
         self.ui.draw()?;
 
         let version_response = self
@@ -111,7 +115,8 @@ impl App {
             .context("Protocol version negotiation failed")?;
 
         info!("Protocol version: {}", version_response.server_version);
-        self.ui.set_status(format!("Connected (v{})", version_response.server_version));
+        self.ui
+            .set_status(format!("Connected (v{})", version_response.server_version));
 
         // Create execution if message provided
         if let Some(message) = self.initial_message.take() {
@@ -147,9 +152,11 @@ impl App {
                 completed_at: None,
                 error: None,
             };
-            self.state_machine.initialize_from_response(state_response)?;
+            self.state_machine
+                .initialize_from_response(state_response)?;
 
-            self.ui.set_status("Execution created, streaming events...".to_string());
+            self.ui
+                .set_status("Execution created, streaming events...".to_string());
         }
 
         Ok(())
@@ -166,24 +173,55 @@ impl App {
         };
 
         // Create channels for event communication
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<Result<EventEnvelope, TransportError>>();
+        let (event_tx, mut event_rx) =
+            mpsc::unbounded_channel::<Result<EventEnvelope, TransportError>>();
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiAction>();
 
         // Spawn SSE event stream task
         let transport = self.transport.clone();
         let exec_id = execution_id.clone();
         let reconnect = self.reconnect_enabled;
+        // Shared flag to track if execution reached terminal state
+        let execution_completed = Arc::new(AtomicBool::new(false));
+        let execution_completed_clone = execution_completed.clone();
         tokio::spawn(async move {
             let mut after_sequence = 0;
             loop {
-                match Self::stream_events_with_reconnect(transport.clone(), &exec_id, after_sequence, reconnect).await {
+                match Self::stream_events_with_reconnect(
+                    transport.clone(),
+                    &exec_id,
+                    after_sequence,
+                    reconnect,
+                )
+                .await
+                {
                     Ok(mut stream) => {
+                        let mut _stream_ended_normally = false;
                         while let Some(result) = stream.next().await {
                             match result {
                                 Ok(sse_event) => {
                                     // Decode SSE event into EventEnvelope
-                                    match decode_event_envelope(&sse_event.event_type, sse_event.sequence, &sse_event.data) {
+                                    match decode_event_envelope(
+                                        &sse_event.event_type,
+                                        sse_event.sequence,
+                                        &sse_event.data,
+                                    ) {
                                         Ok(envelope) => {
+                                            // Check for terminal execution events directly in SSE task
+                                            // This avoids race condition where main loop hasn't processed event yet
+                                            if matches!(
+                                                envelope.event_type.as_str(),
+                                                "EXECUTION.COMPLETED"
+                                                    | "EXECUTION.FAILED"
+                                                    | "EXECUTION.CANCELLED"
+                                            ) {
+                                                execution_completed_clone
+                                                    .store(true, Ordering::Release);
+                                                info!(
+                                                    "Terminal event received in SSE stream: {}",
+                                                    envelope.event_type
+                                                );
+                                            }
                                             // Update after_sequence for reconnect cursor
                                             after_sequence = envelope.sequence;
                                             if let Err(e) = event_tx.send(Ok(envelope)) {
@@ -193,7 +231,9 @@ impl App {
                                         }
                                         Err(e) => {
                                             error!("Failed to decode event: {}", e);
-                                            if let Err(_) = event_tx.send(Err(TransportError::SseError(e.to_string()))) {
+                                            if let Err(_) = event_tx
+                                                .send(Err(TransportError::SseError(e.to_string())))
+                                            {
                                                 return;
                                             }
                                         }
@@ -205,6 +245,13 @@ impl App {
                                     }
                                 }
                             }
+                        }
+                        // Stream ended normally (no more events)
+                        _stream_ended_normally = true;
+                        // If execution completed, don't reconnect
+                        if execution_completed_clone.load(Ordering::Acquire) {
+                            info!("Execution completed, stopping SSE stream");
+                            break;
                         }
                     }
                     Err(e) => {
@@ -218,6 +265,11 @@ impl App {
                 }
 
                 if !reconnect {
+                    break;
+                }
+                // If stream ended normally and execution completed, don't reconnect
+                if execution_completed_clone.load(Ordering::Acquire) {
+                    info!("Execution completed, stopping reconnect loop");
                     break;
                 }
                 // Wait before reconnecting
@@ -273,6 +325,11 @@ impl App {
                                     error!("Failed to process event: {}", e);
                                     self.ui.set_error(Some(format!("Event processing error: {}", e)));
                                 }
+                            }
+                            // Check if execution reached terminal state after processing event
+                            if self.state_machine.is_terminal() {
+                                execution_completed.store(true, Ordering::Release);
+                                info!("Execution reached terminal state, signaling SSE stream to stop");
                             }
                         }
                         Err(e) => {
@@ -348,7 +405,8 @@ impl App {
             }
 
             // Check for terminal state
-            if self.state_machine.is_terminal() && self.reconnect_enabled {
+            if self.state_machine.is_terminal() {
+                execution_completed.store(true, Ordering::Release);
                 info!("Execution reached terminal state");
                 // Keep UI running to show final state
             }
@@ -446,7 +504,10 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    info!("Starting Samaktha Rust TUI client v{}", env!("CARGO_PKG_VERSION"));
+    info!(
+        "Starting Samaktha Rust TUI client v{}",
+        env!("CARGO_PKG_VERSION")
+    );
     info!("Client type: {:?}", args.client);
 
     // --client flag is for test harness compatibility only.
@@ -493,7 +554,8 @@ mod tests {
 
     #[test]
     fn test_args_parsing() {
-        let args = Args::try_parse_from(["rust-tui", "-u", "http://localhost:8000", "-m", "test"]).unwrap();
+        let args = Args::try_parse_from(["rust-tui", "-u", "http://localhost:8000", "-m", "test"])
+            .unwrap();
         assert_eq!(args.url, "http://localhost:8000");
         assert_eq!(args.message, Some("test".to_string()));
     }

@@ -2,9 +2,8 @@
 ///
 /// Implements the presentation layer with terminal output sanitization,
 /// scrollable event log, status bar, and responsive layout.
-
 use crate::protocol::sanitize_terminal_output;
-use crate::state::{ExecutionState, EventLogEntry, StateTransition};
+use crate::state::{EventLogEntry, ExecutionState, StateTransition};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -107,7 +106,8 @@ impl Ui {
                 }
                 StateTransition::ApprovalRequested { approval_id, .. } => {
                     self.ui_state.status_message = format!("⚠ Approval needed: {}", approval_id);
-                    self.ui_state.error_message = Some("Press 'a' to allow, 'd' to deny".to_string());
+                    self.ui_state.error_message =
+                        Some("Press 'a' to allow, 'd' to deny".to_string());
                 }
                 StateTransition::ApprovalResolved { decision, .. } => {
                     self.ui_state.status_message = format!("Approval {}", decision);
@@ -117,7 +117,8 @@ impl Ui {
                     self.ui_state.status_message = format!("🔍 Searching: {}", query);
                 }
                 StateTransition::SearchCompleted { result_count, .. } => {
-                    self.ui_state.status_message = format!("✓ Search completed: {} results", result_count);
+                    self.ui_state.status_message =
+                        format!("✓ Search completed: {} results", result_count);
                 }
                 StateTransition::SearchFailed { error_message, .. } => {
                     self.ui_state.status_message = format!("✗ Search failed: {}", error_message);
@@ -137,8 +138,11 @@ impl Ui {
                 StateTransition::AssistantError { error_message, .. } => {
                     self.ui_state.status_message = format!("✗ Assistant error: {}", error_message);
                 }
-                StateTransition::Resynchronized { expected, actual, .. } => {
-                    self.ui_state.status_message = format!("🔄 Resynced: {} -> {}", expected, actual);
+                StateTransition::Resynchronized {
+                    expected, actual, ..
+                } => {
+                    self.ui_state.status_message =
+                        format!("🔄 Resynced: {} -> {}", expected, actual);
                 }
                 StateTransition::UnknownEvent { event_type, .. } => {
                     self.ui_state.status_message = format!("Event: {}", event_type);
@@ -297,10 +301,18 @@ impl Ui {
     ) {
         let status_style = match state.status {
             crate::state::ExecutionStatus::Created => Style::default().fg(Color::Gray),
-            crate::state::ExecutionStatus::Running => Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
-            crate::state::ExecutionStatus::WaitingApproval => Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-            crate::state::ExecutionStatus::Completed => Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD),
-            crate::state::ExecutionStatus::Failed => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            crate::state::ExecutionStatus::Running => Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+            crate::state::ExecutionStatus::WaitingApproval => Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+            crate::state::ExecutionStatus::Completed => Style::default()
+                .fg(Color::Blue)
+                .add_modifier(Modifier::BOLD),
+            crate::state::ExecutionStatus::Failed => {
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+            }
             crate::state::ExecutionStatus::Cancelled => Style::default().fg(Color::Magenta),
             crate::state::ExecutionStatus::Paused => Style::default().fg(Color::Cyan),
         };
@@ -311,7 +323,12 @@ impl Ui {
 
         let header = Paragraph::new(vec![
             Line::from(vec![
-                Span::styled("Samaktha TUI", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "Samaktha TUI",
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(" | "),
                 Span::styled(exec_id, Style::default().fg(Color::White)),
                 Span::raw(" | "),
@@ -324,7 +341,11 @@ impl Ui {
                 Span::styled(status_message, Style::default().fg(Color::Green)),
             ]),
         ])
-        .block(Block::default().borders(Borders::BOTTOM).border_style(Style::default().fg(Color::DarkGray)))
+        .block(
+            Block::default()
+                .borders(Borders::BOTTOM)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        )
         .alignment(Alignment::Left);
 
         frame.render_widget(header, area);
@@ -347,14 +368,18 @@ impl Ui {
             .enumerate()
             .map(|(_i, entry)| {
                 let seq_style = if entry.sequence == state.last_sequence {
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(Color::DarkGray)
                 };
 
                 let event_style = match entry.event_type.as_str() {
                     e if e.starts_with("EXECUTION.") => Style::default().fg(Color::Cyan),
-                    e if e.starts_with("APPROVAL.") => Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                    e if e.starts_with("APPROVAL.") => Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
                     e if e.starts_with("SEARCH.") => Style::default().fg(Color::Blue),
                     e if e.starts_with("FILE.") => Style::default().fg(Color::Green),
                     e if e.starts_with("ASSISTANT.") => Style::default().fg(Color::Magenta),
@@ -371,7 +396,10 @@ impl Ui {
                     ]),
                     Line::from(vec![
                         Span::styled("     ", Style::default()),
-                        Span::styled(&entry.timestamp[11..19], Style::default().fg(Color::DarkGray)),
+                        Span::styled(
+                            &entry.timestamp[11..19],
+                            Style::default().fg(Color::DarkGray),
+                        ),
                         Span::raw("  "),
                     ]),
                 ])
@@ -418,14 +446,27 @@ impl Ui {
         if state.pending_approval {
             if let Some(approval_id) = &state.pending_approval_id {
                 footer_lines.push(Line::from(vec![
-                    Span::styled("⚠ APPROVAL REQUIRED: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-                    Span::styled(approval_id, Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        "⚠ APPROVAL REQUIRED: ",
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        approval_id,
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw("  [a] Allow  [d] Deny"),
                 ]));
             }
         } else if let Some(error) = error_message {
             footer_lines.push(Line::from(vec![
-                Span::styled("Error: ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "Error: ",
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(error, Style::default().fg(Color::Red)),
             ]));
         } else {
@@ -434,13 +475,16 @@ impl Ui {
             } else {
                 "[q] Quit  [h] Help  [↑/↓] Scroll  [Home/End] Jump  [Ctrl+r] Refresh"
             };
-            footer_lines.push(Line::from(vec![
-                Span::styled(controls, Style::default().fg(Color::DarkGray)),
-            ]));
+            footer_lines.push(Line::from(vec![Span::styled(
+                controls,
+                Style::default().fg(Color::DarkGray),
+            )]));
         }
 
         // Assistant streaming buffer display
-        if !state.assistant_buffer.is_empty() && state.status == crate::state::ExecutionStatus::Running {
+        if !state.assistant_buffer.is_empty()
+            && state.status == crate::state::ExecutionStatus::Running
+        {
             let preview = if state.assistant_buffer.len() > 80 {
                 format!("{}...", &state.assistant_buffer[..77])
             } else {
@@ -448,12 +492,19 @@ impl Ui {
             };
             footer_lines.push(Line::from(vec![
                 Span::styled("🤖 ", Style::default().fg(Color::Magenta)),
-                Span::styled(sanitize_terminal_output(&preview), Style::default().fg(Color::White)),
+                Span::styled(
+                    sanitize_terminal_output(&preview),
+                    Style::default().fg(Color::White),
+                ),
             ]));
         }
 
         let footer = Paragraph::new(footer_lines)
-            .block(Block::default().borders(Borders::TOP).border_style(Style::default().fg(Color::DarkGray)))
+            .block(
+                Block::default()
+                    .borders(Borders::TOP)
+                    .border_style(Style::default().fg(Color::DarkGray)),
+            )
             .alignment(Alignment::Left);
 
         frame.render_widget(footer, area);
@@ -465,14 +516,22 @@ impl Ui {
             Line::from(""),
             Line::from(vec![
                 Span::styled("  ⏳ ", Style::default().fg(Color::Cyan)),
-                Span::styled("Connecting to Samaktha backend...", Style::default().fg(Color::White)),
+                Span::styled(
+                    "Connecting to Samaktha backend...",
+                    Style::default().fg(Color::White),
+                ),
             ]),
             Line::from(""),
-            Line::from(vec![
-                Span::styled(status_message, Style::default().fg(Color::Green)),
-            ]),
+            Line::from(vec![Span::styled(
+                status_message,
+                Style::default().fg(Color::Green),
+            )]),
         ])
-        .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::DarkGray)))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        )
         .alignment(Alignment::Center);
 
         frame.render_widget(loading, area);
@@ -485,42 +544,60 @@ impl Ui {
         frame.render_widget(Clear, popup_area);
 
         let help_text = vec![
-            Line::from(vec![
-                Span::styled(" Samaktha TUI - Help ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            ]),
+            Line::from(vec![Span::styled(
+                " Samaktha TUI - Help ",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )]),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("Navigation:", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-            ]),
+            Line::from(vec![Span::styled(
+                "Navigation:",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )]),
             Line::from("  ↑/↓          Scroll event log"),
             Line::from("  PgUp/PgDn    Scroll 10 lines"),
             Line::from("  Home/End     Jump to top/bottom"),
             Line::from("  Ctrl+r       Refresh (reset scroll)"),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("Approval:", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-            ]),
+            Line::from(vec![Span::styled(
+                "Approval:",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )]),
             Line::from("  a            Allow pending approval"),
             Line::from("  d            Deny pending approval"),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("General:", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-            ]),
+            Line::from(vec![Span::styled(
+                "General:",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )]),
             Line::from("  h            Toggle this help"),
             Line::from("  q / Ctrl+c   Quit"),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("Event Types:", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-            ]),
+            Line::from(vec![Span::styled(
+                "Event Types:",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )]),
             Line::from("  EXECUTION.*  Lifecycle events (cyan)"),
             Line::from("  APPROVAL.*   Approval requests (yellow)"),
             Line::from("  SEARCH.*     Search operations (blue)"),
             Line::from("  FILE.*       File operations (green)"),
             Line::from("  ASSISTANT.*  Assistant streaming (magenta)"),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("Status Colors:", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-            ]),
+            Line::from(vec![Span::styled(
+                "Status Colors:",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )]),
             Line::from("  Created      Gray"),
             Line::from("  Running      Green (bold)"),
             Line::from("  Waiting      Yellow (bold)"),
@@ -528,9 +605,10 @@ impl Ui {
             Line::from("  Failed       Red (bold)"),
             Line::from("  Cancelled    Magenta"),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("Press [h] to close", Style::default().fg(Color::DarkGray)),
-            ]),
+            Line::from(vec![Span::styled(
+                "Press [h] to close",
+                Style::default().fg(Color::DarkGray),
+            )]),
         ];
 
         let help = Paragraph::new(help_text)
@@ -587,7 +665,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ExecutionState, ExecutionStatus, EventLogEntry};
+    use crate::state::{EventLogEntry, ExecutionState, ExecutionStatus};
     use chrono::Utc;
     use serde_json::json;
 

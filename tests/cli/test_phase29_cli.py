@@ -46,39 +46,57 @@ def _patch_diagnostics(monkeypatch, critical=False):
     )
 
 
+def _patch_instance_guard(monkeypatch):
+    """Mock run_with_instance_guard to bypass SingleInstanceLock for testing."""
+    def mock_guard(instance_name, namespace, func, *args, **kwargs):
+        # Handle both positional and keyword args for the wrapped function
+        result = func(*args, **kwargs)
+        # Mimic run_with_instance_guard behavior: return int result or 0
+        if isinstance(result, int):
+            return result
+        return 0
+    monkeypatch.setattr(app.cli, "run_with_instance_guard", mock_guard)
+
+
 class TestCliDispatch:
     def test_default_command_launches_tui(self, monkeypatch):
-        mock_tui = MagicMock()
+        _patch_instance_guard(monkeypatch)
+        mock_tui = MagicMock(return_value=None)
         monkeypatch.setattr(app.cli, "_run_tui", mock_tui)
         assert app.cli.main([]) == 0
         mock_tui.assert_called_once()
 
     def test_tui_subcommand_launches_tui(self, monkeypatch):
-        mock_tui = MagicMock()
+        _patch_instance_guard(monkeypatch)
+        mock_tui = MagicMock(return_value=None)
         monkeypatch.setattr(app.cli, "_run_tui", mock_tui)
         assert app.cli.main(["tui"]) == 0
         mock_tui.assert_called_once()
 
     def test_legacy_tui_flag_launches_tui(self, monkeypatch):
-        mock_tui = MagicMock()
+        _patch_instance_guard(monkeypatch)
+        mock_tui = MagicMock(return_value=None)
         monkeypatch.setattr(app.cli, "_run_tui", mock_tui)
         assert app.cli.main(["--tui"]) == 0
         mock_tui.assert_called_once()
 
     def test_legacy_backend_flag(self, monkeypatch):
-        mock_backend = MagicMock()
+        _patch_instance_guard(monkeypatch)
+        mock_backend = MagicMock(return_value=None)
         monkeypatch.setattr(app.cli, "_run_backend", mock_backend)
         assert app.cli.main(["--backend"]) == 0
         mock_backend.assert_called_once_with(host=None, port=None)
 
     def test_backend_subcommand_defaults(self, monkeypatch):
-        mock_backend = MagicMock()
+        _patch_instance_guard(monkeypatch)
+        mock_backend = MagicMock(return_value=None)
         monkeypatch.setattr(app.cli, "_run_backend", mock_backend)
         assert app.cli.main(["backend"]) == 0
         mock_backend.assert_called_once_with(host=None, port=None)
 
     def test_backend_subcommand_host_port(self, monkeypatch):
-        mock_backend = MagicMock()
+        _patch_instance_guard(monkeypatch)
+        mock_backend = MagicMock(return_value=None)
         monkeypatch.setattr(app.cli, "_run_backend", mock_backend)
         assert app.cli.main(["backend", "--host", "0.0.0.0", "--port", "9000"]) == 0
         mock_backend.assert_called_once_with(host="0.0.0.0", port=9000)

@@ -4,8 +4,8 @@
 //! Implements typed HTTP/SSE protocol v1.0 communication with Python backend.
 
 pub mod protocol;
-pub mod transport;
 pub mod state;
+pub mod transport;
 pub mod ui;
 
 // Re-export ExecutionStateResponse for test access
