@@ -296,9 +296,11 @@ impl App {
             }
         });
 
-        // Main event loop
+        // Main event loop - handles both SSE events and UI input in the same loop
+        // to ensure input buffer is shared with the rendering UI
         let mut render_interval = interval(Duration::from_millis(100)); // 10fps render
         let mut pending_approval_id: Option<String> = None;
+        let mut input_poll_interval = interval(Duration::from_millis(50)); // 20fps input poll
 
         loop {
             tokio::select! {
@@ -342,57 +344,101 @@ impl App {
                     }
                 }
 
-                // Handle UI actions
-                Some(action) = ui_rx.recv() => {
-                    match action {
-                        UiAction::Quit => {
-                            self.shutdown = true;
-                            break;
-                        }
-                        UiAction::AllowApproval => {
-                            if let Some(approval_id) = &pending_approval_id {
-                                if let Some(exec_id) = &self.execution_id {
-                                    if let Err(e) = self.transport.send_approval_decision(
-                                        exec_id,
-                                        approval_id,
-                                        ApprovalDecision::Allow,
-                                        None,
-                                    ).await {
-                                        error!("Failed to send approval: {}", e);
-                                        self.ui.set_error(Some(format!("Approval failed: {}", e)));
+                // Handle UI input (poll crossterm events directly in main loop)
+                _ = input_poll_interval.tick() => {
+                    if event::poll(Duration::from_millis(0)).unwrap_or(false) {
+                        if let Ok(Event::Key(key)) = event::read() {
+                            let action = self.ui.handle_key(key);
+                            match action {
+                                UiAction::Quit => {
+                                    self.shutdown = true;
+                                    break;
+                                }
+                                UiAction::AllowApproval => {
+                                    if let Some(approval_id) = &pending_approval_id {
+                                        if let Some(exec_id) = &self.execution_id {
+                                            if let Err(e) = self.transport.send_approval_decision(
+                                                exec_id,
+                                                approval_id,
+                                                ApprovalDecision::Allow,
+                                                None,
+                                            ).await {
+                                                error!("Failed to send approval: {}", e);
+                                                self.ui.set_error(Some(format!("Approval failed: {}", e)));
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
-                        UiAction::DenyApproval => {
-                            if let Some(approval_id) = &pending_approval_id {
-                                if let Some(exec_id) = &self.execution_id {
-                                    if let Err(e) = self.transport.send_approval_decision(
-                                        exec_id,
-                                        approval_id,
-                                        ApprovalDecision::Deny,
-                                        Some(vec!["User denied via TUI".to_string()]),
-                                    ).await {
-                                        error!("Failed to send denial: {}", e);
-                                        self.ui.set_error(Some(format!("Denial failed: {}", e)));
+                                UiAction::DenyApproval => {
+                                    if let Some(approval_id) = &pending_approval_id {
+                                        if let Some(exec_id) = &self.execution_id {
+                                            if let Err(e) = self.transport.send_approval_decision(
+                                                exec_id,
+                                                approval_id,
+                                                ApprovalDecision::Deny,
+                                                Some(vec!["User denied via TUI".to_string()]),
+                                            ).await {
+                                                error!("Failed to send denial: {}", e);
+                                                self.ui.set_error(Some(format!("Denial failed: {}", e)));
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
-                        UiAction::Refresh => {
-                            // Refresh execution state
-                            if let Some(exec_id) = &self.execution_id {
-                                match self.transport.get_execution_state(exec_id).await {
-                                    Ok(state) => {
-                                        self.state_machine.initialize_from_response(state).ok();
-                                    }
-                                    Err(e) => {
-                                        error!("Failed to refresh state: {}", e);
+                                UiAction::Refresh => {
+                                    // Refresh execution state
+                                    if let Some(exec_id) = &self.execution_id {
+                                        match self.transport.get_execution_state(exec_id).await {
+                                            Ok(state) => {
+                                                self.state_machine.initialize_from_response(state).ok();
+                                            }
+                                            Err(e) => {
+                                                error!("Failed to refresh state: {}", e);
+                                            }
+                                        }
                                     }
                                 }
+                                UiAction::SendMessage => {
+                                    // Send the message as a new execution (or continue session)
+                                    let message = self.ui.take_input_buffer();
+                                    if !message.trim().is_empty() {
+                                        self.ui.set_status("Creating execution...".to_string());
+                                        let request = ExecutionCreateRequest {
+                                            message,
+                                            session_id: self.session_id.clone(),
+                                            conversation: None,
+                                            idempotency_key: None,
+                                        };
+                                        match self.transport.create_execution(request).await {
+                                            Ok(response) => {
+                                                self.execution_id = Some(response.execution_id.clone());
+                                                self.session_id = Some(response.session_id.clone());
+
+                                                // Initialize state machine from response
+                                                let state_response = ExecutionStateResponse {
+                                                    execution_id: response.execution_id,
+                                                    status: response.status,
+                                                    principal_id: "".to_string(),
+                                                    session_id: self.session_id.clone().unwrap_or_default(),
+                                                    pending_approval: false,
+                                                    result_available: false,
+                                                    created_at: chrono::Utc::now(),
+                                                    updated_at: None,
+                                                    completed_at: None,
+                                                    error: None,
+                                                };
+                                                self.state_machine.initialize_from_response(state_response).ok();
+                                                self.ui.set_status("Execution created, streaming events...".to_string());
+                                            }
+                                            Err(e) => {
+                                                error!("Failed to create execution: {}", e);
+                                                self.ui.set_error(Some(format!("Failed to send message: {}", e)));
+                                            }
+                                        }
+                                    }
+                                }
+                                UiAction::None => {}
                             }
                         }
-                        UiAction::None => {}
                     }
                 }
 
@@ -408,7 +454,14 @@ impl App {
             if self.state_machine.is_terminal() {
                 execution_completed.store(true, Ordering::Release);
                 info!("Execution reached terminal state");
-                // Keep UI running to show final state
+                // Give UI time to render final state, then exit
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                break;
+            }
+
+            // Check if we should break after handling Quit
+            if self.shutdown {
+                break;
             }
         }
 
@@ -508,7 +561,7 @@ async fn main() -> Result<()> {
         "Starting Samaktha Rust TUI client v{}",
         env!("CARGO_PKG_VERSION")
     );
-    info!("Client type: {:?}", args.client);
+    info!("Client type: Rust");
 
     // --client flag is for test harness compatibility only.
     // This binary always runs the Rust TUI (ratatui). The Textual client is a separate deployment.

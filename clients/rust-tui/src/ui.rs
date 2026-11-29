@@ -29,6 +29,10 @@ pub struct UiState {
     pub scroll_offset: usize,
     pub max_log_entries: usize,
     pub auto_scroll: bool,
+    /// Input buffer for chat messages
+    pub input_buffer: String,
+    /// Whether the input area is focused (for future use)
+    pub input_focused: bool,
 }
 
 impl Default for UiState {
@@ -41,6 +45,8 @@ impl Default for UiState {
             scroll_offset: 0,
             max_log_entries: 1000,
             auto_scroll: true,
+            input_buffer: String::new(),
+            input_focused: false,
         }
     }
 }
@@ -95,6 +101,16 @@ impl Ui {
     /// Set error message
     pub fn set_error(&mut self, error: Option<String>) {
         self.ui_state.error_message = error;
+    }
+
+    /// Get and clear the input buffer (for sending messages)
+    pub fn take_input_buffer(&mut self) -> String {
+        std::mem::take(&mut self.ui_state.input_buffer)
+    }
+
+    /// Get a reference to the input buffer (for rendering)
+    pub fn input_buffer(&self) -> &str {
+        &self.ui_state.input_buffer
     }
 
     /// Process state transitions and update UI
@@ -154,48 +170,104 @@ impl Ui {
 
     /// Handle key events
     pub fn handle_key(&mut self, key: KeyEvent) -> UiAction {
-        match (key.code, key.modifiers) {
-            (KeyCode::Char('q'), KeyModifiers::NONE) => UiAction::Quit,
-            (KeyCode::Char('c'), KeyModifiers::CONTROL) => UiAction::Quit,
-            (KeyCode::Char('h'), KeyModifiers::NONE) => {
-                self.ui_state.show_help = !self.ui_state.show_help;
-                UiAction::None
+        // If help overlay is shown, only handle help toggle and quit
+        if self.ui_state.show_help {
+            match (key.code, key.modifiers) {
+                (KeyCode::Char('h'), KeyModifiers::NONE) => {
+                    self.ui_state.show_help = false;
+                    UiAction::None
+                }
+                (KeyCode::Char('q'), KeyModifiers::NONE) => UiAction::Quit,
+                (KeyCode::Char('c'), KeyModifiers::CONTROL) => UiAction::Quit,
+                _ => UiAction::None,
             }
-            (KeyCode::Char('a'), KeyModifiers::NONE) => UiAction::AllowApproval,
-            (KeyCode::Char('d'), KeyModifiers::NONE) => UiAction::DenyApproval,
-            (KeyCode::Up, _) => {
-                self.ui_state.auto_scroll = false;
-                self.scroll_up(1);
-                UiAction::None
+        } else {
+            // Check if there's a pending approval - if so, only handle approval keys
+            let has_pending_approval = self
+                .ui_state
+                .execution_state
+                .as_ref()
+                .map(|s| s.pending_approval)
+                .unwrap_or(false);
+
+            if has_pending_approval {
+                match (key.code, key.modifiers) {
+                    (KeyCode::Char('q'), KeyModifiers::NONE) => UiAction::Quit,
+                    (KeyCode::Char('c'), KeyModifiers::CONTROL) => UiAction::Quit,
+                    (KeyCode::Char('a'), KeyModifiers::NONE) => UiAction::AllowApproval,
+                    (KeyCode::Char('d'), KeyModifiers::NONE) => UiAction::DenyApproval,
+                    (KeyCode::Char('h'), KeyModifiers::NONE) => {
+                        self.ui_state.show_help = true;
+                        UiAction::None
+                    }
+                    _ => UiAction::None,
+                }
+            } else {
+                // Normal input handling - allow text input for chat
+                match (key.code, key.modifiers) {
+                    (KeyCode::Char('q'), KeyModifiers::NONE) => UiAction::Quit,
+                    (KeyCode::Char('c'), KeyModifiers::CONTROL) => UiAction::Quit,
+                    (KeyCode::Char('h'), KeyModifiers::NONE) => {
+                        self.ui_state.show_help = true;
+                        UiAction::None
+                    }
+                    (KeyCode::Char('a'), KeyModifiers::NONE) => UiAction::AllowApproval,
+                    (KeyCode::Char('d'), KeyModifiers::NONE) => UiAction::DenyApproval,
+                    (KeyCode::Up, _) => {
+                        self.ui_state.auto_scroll = false;
+                        self.scroll_up(1);
+                        UiAction::None
+                    }
+                    (KeyCode::Down, _) => {
+                        self.scroll_down(1);
+                        UiAction::None
+                    }
+                    (KeyCode::PageUp, _) => {
+                        self.ui_state.auto_scroll = false;
+                        self.scroll_up(10);
+                        UiAction::None
+                    }
+                    (KeyCode::PageDown, _) => {
+                        self.scroll_down(10);
+                        UiAction::None
+                    }
+                    (KeyCode::Home, _) => {
+                        self.ui_state.auto_scroll = false;
+                        self.ui_state.scroll_offset = 0;
+                        UiAction::None
+                    }
+                    (KeyCode::End, _) => {
+                        self.ui_state.auto_scroll = true;
+                        UiAction::None
+                    }
+                    (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
+                        self.ui_state.auto_scroll = true;
+                        self.ui_state.scroll_offset = 0;
+                        UiAction::Refresh
+                    }
+                    // Text input handling
+                    (KeyCode::Enter, KeyModifiers::NONE) => {
+                        if !self.ui_state.input_buffer.trim().is_empty() {
+                            UiAction::SendMessage
+                        } else {
+                            UiAction::None
+                        }
+                    }
+                    (KeyCode::Backspace, KeyModifiers::NONE) => {
+                        self.ui_state.input_buffer.pop();
+                        UiAction::None
+                    }
+                    (KeyCode::Char(c), KeyModifiers::NONE) => {
+                        self.ui_state.input_buffer.push(c);
+                        UiAction::None
+                    }
+                    (KeyCode::Esc, KeyModifiers::NONE) => {
+                        self.ui_state.input_buffer.clear();
+                        UiAction::None
+                    }
+                    _ => UiAction::None,
+                }
             }
-            (KeyCode::Down, _) => {
-                self.scroll_down(1);
-                UiAction::None
-            }
-            (KeyCode::PageUp, _) => {
-                self.ui_state.auto_scroll = false;
-                self.scroll_up(10);
-                UiAction::None
-            }
-            (KeyCode::PageDown, _) => {
-                self.scroll_down(10);
-                UiAction::None
-            }
-            (KeyCode::Home, _) => {
-                self.ui_state.auto_scroll = false;
-                self.ui_state.scroll_offset = 0;
-                UiAction::None
-            }
-            (KeyCode::End, _) => {
-                self.ui_state.auto_scroll = true;
-                UiAction::None
-            }
-            (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
-                self.ui_state.auto_scroll = true;
-                self.ui_state.scroll_offset = 0;
-                UiAction::Refresh
-            }
-            _ => UiAction::None,
         }
     }
 
@@ -224,6 +296,7 @@ impl Ui {
         let auto_scroll = self.ui_state.auto_scroll;
         let scroll_offset = self.ui_state.scroll_offset;
         let max_log_entries = self.ui_state.max_log_entries;
+        let input_buffer = self.ui_state.input_buffer.clone();
         let mut log_state = std::mem::take(&mut self.log_state);
         let mut last_log_len = self.last_log_len;
 
@@ -239,6 +312,7 @@ impl Ui {
                     max_log_entries,
                     &mut log_state,
                     &mut last_log_len,
+                    &input_buffer,
                 );
             } else {
                 Self::render_loading_static(frame, &status_message);
@@ -266,23 +340,26 @@ impl Ui {
         max_log_entries: usize,
         log_state: &mut ListState,
         last_log_len: &mut usize,
+        input_buffer: &str,
     ) {
         let area = frame.area();
 
-        // Main layout: header, body, footer
+        // Main layout: header, chat/input area, body (event log), footer
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3), // Header
-                Constraint::Min(10),   // Body (event log)
-                Constraint::Length(3), // Footer
+                Constraint::Length(3),  // Header
+                Constraint::Length(3),  // Chat/Input area
+                Constraint::Min(10),    // Body (event log)
+                Constraint::Length(3),  // Footer
             ])
             .split(area);
 
         Self::render_header_static(frame, chunks[0], state, status_message);
+        Self::render_chat_area_static(frame, chunks[1], input_buffer);
         Self::render_body_static(
             frame,
-            chunks[1],
+            chunks[2],
             state,
             auto_scroll,
             scroll_offset,
@@ -290,7 +367,27 @@ impl Ui {
             log_state,
             last_log_len,
         );
-        Self::render_footer_static(frame, chunks[2], state, error_message);
+        Self::render_footer_static(frame, chunks[3], state, error_message);
+    }
+
+    fn render_chat_area_static(frame: &mut Frame, area: Rect, input_buffer: &str) {
+        let input_display = if input_buffer.is_empty() {
+            "Type a message... (Press Enter to send, Esc to clear)".to_string()
+        } else {
+            format!("> {}", input_buffer)
+        };
+
+        let chat_area = Paragraph::new(input_display)
+            .block(
+                Block::default()
+                    .title(" Chat ")
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::DarkGray)),
+            )
+            .style(Style::default().fg(Color::White))
+            .wrap(Wrap { trim: false });
+
+        frame.render_widget(chat_area, area);
     }
 
     fn render_header_static(
@@ -639,6 +736,7 @@ pub enum UiAction {
     AllowApproval,
     DenyApproval,
     Refresh,
+    SendMessage,
 }
 
 /// Helper to create a centered rectangle
