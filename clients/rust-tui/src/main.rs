@@ -175,7 +175,6 @@ impl App {
         // Create channels for event communication
         let (event_tx, mut event_rx) =
             mpsc::unbounded_channel::<Result<EventEnvelope, TransportError>>();
-        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiAction>();
 
         // Spawn SSE event stream task
         let transport = self.transport.clone();
@@ -274,25 +273,6 @@ impl App {
                 }
                 // Wait before reconnecting
                 tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        });
-
-        // Spawn UI input handler
-        let mut ui_clone = self.ui.clone_for_input();
-        tokio::spawn(async move {
-            loop {
-                if event::poll(Duration::from_millis(50)).unwrap_or(false) {
-                    if let Ok(Event::Key(key)) = event::read() {
-                        let action = ui_clone.handle_key(key);
-                        if ui_tx.send(action).is_err() {
-                            break;
-                        }
-                        if action == UiAction::Quit {
-                            break;
-                        }
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(16)).await; // ~60fps
             }
         });
 

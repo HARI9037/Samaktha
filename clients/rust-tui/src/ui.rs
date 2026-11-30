@@ -209,14 +209,29 @@ impl Ui {
             } else {
                 // Normal input handling - allow text input for chat
                 match (key.code, key.modifiers) {
-                    (KeyCode::Char('q'), KeyModifiers::NONE) => UiAction::Quit,
                     (KeyCode::Char('c'), KeyModifiers::CONTROL) => UiAction::Quit,
-                    (KeyCode::Char('h'), KeyModifiers::NONE) => {
+                    // Shortcut keys only work when input buffer is empty
+                    (KeyCode::Char('q'), KeyModifiers::NONE)
+                        if self.ui_state.input_buffer.is_empty() =>
+                    {
+                        UiAction::Quit
+                    }
+                    (KeyCode::Char('h'), KeyModifiers::NONE)
+                        if self.ui_state.input_buffer.is_empty() =>
+                    {
                         self.ui_state.show_help = true;
                         UiAction::None
                     }
-                    (KeyCode::Char('a'), KeyModifiers::NONE) => UiAction::AllowApproval,
-                    (KeyCode::Char('d'), KeyModifiers::NONE) => UiAction::DenyApproval,
+                    (KeyCode::Char('a'), KeyModifiers::NONE)
+                        if self.ui_state.input_buffer.is_empty() =>
+                    {
+                        UiAction::AllowApproval
+                    }
+                    (KeyCode::Char('d'), KeyModifiers::NONE)
+                        if self.ui_state.input_buffer.is_empty() =>
+                    {
+                        UiAction::DenyApproval
+                    }
                     (KeyCode::Up, _) => {
                         self.ui_state.auto_scroll = false;
                         self.scroll_up(1);
@@ -249,7 +264,7 @@ impl Ui {
                         self.ui_state.scroll_offset = 0;
                         UiAction::Refresh
                     }
-                    // Text input handling
+                    // Text input handling - any char goes into buffer including q/h/a/d
                     (KeyCode::Enter, KeyModifiers::NONE) => {
                         if !self.ui_state.input_buffer.trim().is_empty() {
                             UiAction::SendMessage
