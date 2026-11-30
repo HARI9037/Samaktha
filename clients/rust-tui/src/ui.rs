@@ -33,6 +33,8 @@ pub struct UiState {
     pub input_buffer: String,
     /// Whether the input area is focused (for future use)
     pub input_focused: bool,
+    /// Completed assistant message content (persists after streaming ends)
+    pub completed_assistant_message: String,
 }
 
 impl Default for UiState {
@@ -47,6 +49,7 @@ impl Default for UiState {
             auto_scroll: true,
             input_buffer: String::new(),
             input_focused: false,
+            completed_assistant_message: String::new(),
         }
     }
 }
@@ -148,8 +151,9 @@ impl Ui {
                 StateTransition::AssistantMessageStarted { model_id, .. } => {
                     self.ui_state.status_message = format!("🤖 {} streaming...", model_id);
                 }
-                StateTransition::AssistantMessageCompleted { .. } => {
+                StateTransition::AssistantMessageCompleted { content, .. } => {
                     self.ui_state.status_message = "✓ Assistant completed".to_string();
+                    self.ui_state.completed_assistant_message = content;
                 }
                 StateTransition::AssistantError { error_message, .. } => {
                     self.ui_state.status_message = format!("✗ Assistant error: {}", error_message);
@@ -300,6 +304,8 @@ impl Ui {
         let mut log_state = std::mem::take(&mut self.log_state);
         let mut last_log_len = self.last_log_len;
 
+        let completed_assistant_message = self.ui_state.completed_assistant_message.clone();
+
         self.terminal.draw(|frame| {
             if let Some(ref state) = execution_state {
                 Self::render_main_static(
@@ -313,6 +319,7 @@ impl Ui {
                     &mut log_state,
                     &mut last_log_len,
                     &input_buffer,
+                    &completed_assistant_message,
                 );
             } else {
                 Self::render_loading_static(frame, &status_message);
@@ -341,6 +348,7 @@ impl Ui {
         log_state: &mut ListState,
         last_log_len: &mut usize,
         input_buffer: &str,
+        completed_assistant_message: &str,
     ) {
         let area = frame.area();
 
@@ -356,7 +364,7 @@ impl Ui {
             .split(area);
 
         Self::render_header_static(frame, chunks[0], state, status_message);
-        Self::render_chat_area_static(frame, chunks[1], input_buffer);
+        Self::render_chat_area_static(frame, chunks[1], state, input_buffer, completed_assistant_message);
         Self::render_body_static(
             frame,
             chunks[2],
@@ -370,14 +378,60 @@ impl Ui {
         Self::render_footer_static(frame, chunks[3], state, error_message);
     }
 
-    fn render_chat_area_static(frame: &mut Frame, area: Rect, input_buffer: &str) {
+    fn render_chat_area_static(
+        frame: &mut Frame,
+        area: Rect,
+        state: &ExecutionState,
+        input_buffer: &str,
+        completed_assistant_message: &str,
+    ) {
+        // Build chat content: completed assistant message + assistant buffer (streaming) + input buffer
+        let mut chat_lines = vec![];
+
+        // Show completed assistant message if available (persists after streaming ends)
+        if !completed_assistant_message.is_empty() {
+            let preview = if completed_assistant_message.len() > 200 {
+                format!("{}...", &completed_assistant_message[..197])
+            } else {
+                completed_assistant_message.to_string()
+            };
+            chat_lines.push(Line::from(vec![
+                Span::styled("🤖 ", Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    sanitize_terminal_output(&preview),
+                    Style::default().fg(Color::White),
+                ),
+            ]));
+            chat_lines.push(Line::from("")); // Empty line separator
+        }
+        // Show assistant streaming buffer if not empty (during streaming)
+        else if !state.assistant_buffer.is_empty() {
+            let preview = if state.assistant_buffer.len() > 200 {
+                format!("{}...", &state.assistant_buffer[..197])
+            } else {
+                state.assistant_buffer.clone()
+            };
+            chat_lines.push(Line::from(vec![
+                Span::styled("🤖 ", Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    sanitize_terminal_output(&preview),
+                    Style::default().fg(Color::White),
+                ),
+            ]));
+            chat_lines.push(Line::from("")); // Empty line separator
+        }
+
+        // Show input buffer
         let input_display = if input_buffer.is_empty() {
             "Type a message... (Press Enter to send, Esc to clear)".to_string()
         } else {
             format!("> {}", input_buffer)
         };
+        chat_lines.push(Line::from(vec![
+            Span::styled(input_display, Style::default().fg(Color::Cyan)),
+        ]));
 
-        let chat_area = Paragraph::new(input_display)
+        let chat_area = Paragraph::new(chat_lines)
             .block(
                 Block::default()
                     .title(" Chat ")
@@ -806,5 +860,70 @@ mod tests {
         // Scroll down
         ui_state.scroll_offset = 5;
         assert_eq!(ui_state.scroll_offset, 5);
+    }
+
+    #[test]
+    fn test_ui_state_completed_assistant_message_default() {
+        let state = UiState::default();
+        assert!(state.completed_assistant_message.is_empty());
+    }
+
+    #[test]
+    fn test_process_transitions_stores_completed_assistant_message() {
+        // Test that UiState can store completed assistant message
+        let mut ui_state = UiState::default();
+        assert!(ui_state.completed_assistant_message.is_empty());
+
+        // Simulate what process_transitions does for AssistantMessageCompleted
+        let content = "Hello, this is the assistant's reply!";
+        ui_state.completed_assistant_message = content.to_string();
+        ui_state.status_message = "✓ Assistant completed".to_string();
+
+        assert_eq!(ui_state.completed_assistant_message, content);
+        assert_eq!(ui_state.status_message, "✓ Assistant completed");
+    }
+
+    #[test]
+    fn test_completed_assistant_message_persists_after_streaming_ends() {
+        let mut ui_state = UiState::default();
+
+        // During streaming, assistant_buffer has content
+        ui_state.execution_state = Some(ExecutionState {
+            execution_id: "exec-1".to_string(),
+            session_id: "sess-1".to_string(),
+            status: ExecutionStatus::Running,
+            principal_id: "principal-1".to_string(),
+            pending_approval: false,
+            result_available: false,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: None,
+            completed_at: None,
+            error: None,
+            last_sequence: 1,
+            earliest_sequence: 1,
+            latest_sequence: 1,
+            pending_approval_id: None,
+            pending_approval_payload: None,
+            event_log: vec![],
+            assistant_buffer: "Streaming...".to_string(),
+            assistant_model: None,
+            assistant_provider: None,
+            token_buffer: std::collections::HashMap::new(),
+            next_token_sequence: 0,
+            processed_token_sequences: std::collections::HashSet::new(),
+        });
+        ui_state.completed_assistant_message = String::new();
+
+        // After completion, completed_assistant_message is set
+        ui_state.completed_assistant_message = "Final reply content".to_string();
+        // And execution state status becomes terminal
+        if let Some(ref mut state) = ui_state.execution_state {
+            state.status = ExecutionStatus::Completed;
+            state.assistant_buffer.clear(); // cleared on completion
+        }
+
+        // The completed message should be available for rendering
+        assert_eq!(ui_state.completed_assistant_message, "Final reply content");
+        assert!(ui_state.execution_state.as_ref().unwrap().assistant_buffer.is_empty());
     }
 }

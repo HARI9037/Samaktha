@@ -9,12 +9,13 @@ use crate::protocol::{
 };
 use anyhow::Result;
 use bytes::Bytes;
-use futures::{Stream, StreamExt};
+use futures::{stream, Stream, StreamExt, Future};
 use reqwest::Client;
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 use tracing::{error, info, warn};
 use url::Url;
@@ -279,17 +280,29 @@ impl Transport {
         &self,
         execution_id: &str,
         after_sequence: u64,
-    ) -> Result<impl StreamExt<Item = Result<SseEvent, TransportError>>, TransportError> {
+    ) -> Result<impl Stream<Item = Result<SseEvent, TransportError>> + use<>, TransportError> {
         let url = format!(
             "{}/executions/{}/events",
             self.config.base_url, execution_id
         );
 
-        let stream = self
-            .connect_json_poll_with_reconnect(&url, after_sequence)
-            .await?;
+        // First, do an initial fetch to get current events
+        let initial_stream = self.connect_json_poll_once(&url, after_sequence).await?;
 
-        Ok(stream)
+        // Convert the initial stream to our continuous polling stream
+        // We'll create a JsonPollStream that starts from the last sequence we got
+        let mut last_sequence = after_sequence;
+
+        // We need to collect the initial events first to get the latest sequence
+        // For now, let's just use the JsonPollStream directly with a small poll interval
+        let poll_stream = JsonPollStream::new(
+            self.clone(),
+            url,
+            after_sequence,
+            Duration::from_millis(500), // Poll every 500ms
+        );
+
+        Ok(poll_stream)
     }
 
     /// Internal: connect to JSON polling endpoint with exponential backoff reconnect
@@ -483,8 +496,8 @@ where
 {
     type Item = Result<SseEvent, TransportError>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
-        let mut this = self.project();
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        let mut this = self.as_mut().project();
 
         loop {
             // Try to parse a complete event from the buffer
@@ -536,6 +549,305 @@ where
                 }
             }
         }
+    }
+}
+
+/// Continuous JSON polling stream that periodically fetches events after a cursor
+pin_project_lite::pin_project! {
+    pub struct JsonPollStream {
+        transport: Transport,
+        url: String,
+        after_sequence: u64,
+        buffer: VecDeque<Result<SseEvent, TransportError>>,
+        poll_interval: Duration,
+        last_poll: Instant,
+        fetch_task: Option<tokio::task::JoinHandle<Result<Vec<SseEvent>, TransportError>>>,
+    }
+}
+
+impl JsonPollStream {
+    fn new(transport: Transport, url: String, after_sequence: u64, poll_interval: Duration) -> Self {
+        Self {
+            transport,
+            url,
+            after_sequence,
+            buffer: VecDeque::new(),
+            poll_interval,
+            last_poll: Instant::now(),
+            fetch_task: None,
+        }
+    }
+
+    fn start_fetch(&mut self) {
+        let transport = self.transport.clone();
+        let url = self.url.clone();
+        let after = self.after_sequence;
+        let fetch_task = tokio::spawn(async move {
+            let mut request_url = Url::parse(&url)?;
+            request_url.query_pairs_mut().append_pair("after", &after.to_string());
+
+            let mut request = transport.client.get(request_url);
+            if after > 0 {
+                request = request.header("Last-Event-ID", after.to_string());
+            }
+
+            let response = timeout(transport.config.request_timeout, request.send())
+                .await
+                .map_err(|_| TransportError::Timeout)?
+                .map_err(TransportError::Network)?;
+
+            let status = response.status();
+            if !status.is_success() {
+                if status.as_u16() == 410 {
+                    let body: Value = response.json().await.map_err(|e| {
+                        TransportError::InvalidResponse(format!(
+                            "Failed to parse cursor expired response: {}",
+                            e
+                        ))
+                    })?;
+                    return Err(TransportError::CursorExpired {
+                        earliest: body
+                            .get("earliest_sequence")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        latest: body
+                            .get("latest_sequence")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                    });
+                }
+                let message = response
+                    .text()
+                    .await
+                    .unwrap_or_else(|_| "Unknown error".to_string());
+                return Err(TransportError::HttpError {
+                    status: status.as_u16(),
+                    message,
+                });
+            }
+
+            let body: Value = response.json().await.map_err(|e| {
+                TransportError::InvalidResponse(format!("Failed to parse events response: {}", e))
+            })?;
+
+            let events = body
+                .get("events")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| {
+                    TransportError::InvalidResponse("Missing events array in response".to_string())
+                })?;
+
+            let sse_events: Vec<SseEvent> = events
+                .iter()
+                .map(|event| {
+                    let event_type = event
+                        .get("data")
+                        .and_then(|d| d.get("event_type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("UNKNOWN")
+                        .to_string();
+
+                    let sequence = event.get("sequence").and_then(|v| v.as_u64());
+
+                    let data = event
+                        .get("data")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::Value::Null);
+
+                    SseEvent {
+                        event_type,
+                        sequence,
+                        data,
+                    }
+                })
+                .collect();
+
+            Ok(sse_events)
+        });
+        self.fetch_task = Some(fetch_task);
+    }
+}
+
+impl Stream for JsonPollStream {
+    type Item = Result<SseEvent, TransportError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        let mut this = self.as_mut().project();
+
+        // Return buffered events first
+        if let Some(event) = this.buffer.pop_front() {
+            return Poll::Ready(Some(event));
+        }
+
+        // Check if there's a fetch task in progress
+        if let Some(mut fetch_task) = this.fetch_task.take() {
+            // Poll the fetch task
+            match Pin::new(&mut fetch_task).poll(cx) {
+                Poll::Ready(Ok(Ok(events))) => {
+                    // Fetch completed successfully - buffer new events and update cursor
+                    let mut new_after = *this.after_sequence;
+                    for event in events {
+                        if let Some(seq) = event.sequence {
+                            new_after = new_after.max(seq);
+                        }
+                        this.buffer.push_back(Ok(event));
+                    }
+                    *this.after_sequence = new_after;
+                    *this.last_poll = Instant::now();
+
+                    // Return first buffered event
+                    if let Some(event) = this.buffer.pop_front() {
+                        return Poll::Ready(Some(event));
+                    }
+
+                    // No events returned, schedule next poll
+                    let waker = cx.waker().clone();
+                    let delay = *this.poll_interval;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        waker.wake();
+                    });
+                    return Poll::Pending;
+                }
+                Poll::Ready(Ok(Err(e))) => {
+                    // Fetch failed with error - return error and schedule retry
+                    *this.last_poll = Instant::now();
+                    let waker = cx.waker().clone();
+                    let delay = *this.poll_interval;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        waker.wake();
+                    });
+                    return Poll::Ready(Some(Err(e)));
+                }
+                Poll::Ready(Err(e)) => {
+                    // Task panicked
+                    *this.last_poll = Instant::now();
+                    let waker = cx.waker().clone();
+                    let delay = *this.poll_interval;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        waker.wake();
+                    });
+                    return Poll::Ready(Some(Err(TransportError::SseError(
+                        format!("Fetch task panicked: {}", e)
+                    ))));
+                }
+                Poll::Pending => {
+                    // Task still running, put it back and return Pending
+                    *this.fetch_task = Some(fetch_task);
+                    return Poll::Pending;
+                }
+            }
+        }
+
+        // No fetch task in progress - check if it's time to start a new poll
+        let now = Instant::now();
+        let should_poll = now.duration_since(*this.last_poll) >= *this.poll_interval || this.buffer.is_empty();
+
+        if should_poll {
+            // Inline start_fetch logic (can't call method through pin projection)
+            let transport = this.transport.clone();
+            let url = this.url.clone();
+            let after = *this.after_sequence;
+            let poll_interval = *this.poll_interval;
+            let fetch_task = tokio::spawn(async move {
+                let mut request_url = Url::parse(&url)?;
+                request_url.query_pairs_mut().append_pair("after", &after.to_string());
+
+                let mut request = transport.client.get(request_url);
+                if after > 0 {
+                    request = request.header("Last-Event-ID", after.to_string());
+                }
+
+                let response = timeout(transport.config.request_timeout, request.send())
+                    .await
+                    .map_err(|_| TransportError::Timeout)?
+                    .map_err(TransportError::Network)?;
+
+                let status = response.status();
+                if !status.is_success() {
+                    if status.as_u16() == 410 {
+                        let body: Value = response.json().await.map_err(|e| {
+                            TransportError::InvalidResponse(format!(
+                                "Failed to parse cursor expired response: {}",
+                                e
+                            ))
+                        })?;
+                        return Err(TransportError::CursorExpired {
+                            earliest: body
+                                .get("earliest_sequence")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0),
+                            latest: body
+                                .get("latest_sequence")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0),
+                        });
+                    }
+                    let message = response
+                        .text()
+                        .await
+                        .unwrap_or_else(|_| "Unknown error".to_string());
+                    return Err(TransportError::HttpError {
+                        status: status.as_u16(),
+                        message,
+                    });
+                }
+
+                let body: Value = response.json().await.map_err(|e| {
+                    TransportError::InvalidResponse(format!("Failed to parse events response: {}", e))
+                })?;
+
+                let events = body
+                    .get("events")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| {
+                        TransportError::InvalidResponse("Missing events array in response".to_string())
+                    })?;
+
+                let sse_events: Vec<SseEvent> = events
+                    .iter()
+                    .map(|event| {
+                        let event_type = event
+                            .get("data")
+                            .and_then(|d| d.get("event_type"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("UNKNOWN")
+                            .to_string();
+
+                        let sequence = event.get("sequence").and_then(|v| v.as_u64());
+
+                        let data = event
+                            .get("data")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::Value::Null);
+
+                        SseEvent {
+                            event_type,
+                            sequence,
+                            data,
+                        }
+                    })
+                    .collect();
+
+                Ok(sse_events)
+            });
+            *this.fetch_task = Some(fetch_task);
+            *this.last_poll = Instant::now();
+
+            // Re-poll to check the new task
+            return self.poll_next(cx);
+        }
+
+        // Not time to poll yet - schedule wakeup
+        let waker = cx.waker().clone();
+        let delay = *this.poll_interval - now.duration_since(*this.last_poll);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            waker.wake();
+        });
+        Poll::Pending
     }
 }
 

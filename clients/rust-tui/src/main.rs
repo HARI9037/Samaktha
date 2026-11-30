@@ -450,13 +450,10 @@ impl App {
                 }
             }
 
-            // Check for terminal state
+            // Check for terminal state - stop SSE polling but keep UI open
+            // The UI will stay open until user presses Ctrl+C or Esc (SRE-25)
             if self.state_machine.is_terminal() {
                 execution_completed.store(true, Ordering::Release);
-                info!("Execution reached terminal state");
-                // Give UI time to render final state, then exit
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                break;
             }
 
             // Check if we should break after handling Quit
