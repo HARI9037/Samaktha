@@ -167,6 +167,68 @@ impl Ui {
                 StateTransition::UnknownEvent { event_type, .. } => {
                     self.ui_state.status_message = format!("Event: {}", event_type);
                 }
+                StateTransition::ProviderStarted { provider_id, model_id, .. } => {
+                    self.ui_state.status_message =
+                        format!("🔌 Provider {} ({}) started", provider_id, model_id);
+                }
+                StateTransition::ProviderCompleted { provider_id, model_id, .. } => {
+                    self.ui_state.status_message =
+                        format!("✓ Provider {} ({}) completed", provider_id, model_id);
+                }
+                StateTransition::TaskStarted { task_id, .. } => {
+                    self.ui_state.status_message = format!("⚡ Task {} started", task_id);
+                }
+                StateTransition::TaskCompleted { task_id, .. } => {
+                    self.ui_state.status_message = format!("✓ Task {} completed", task_id);
+                }
+                StateTransition::WorkflowScheduled { workflow_id, .. } => {
+                    self.ui_state.status_message = format!("📋 Workflow {} scheduled", workflow_id);
+                }
+                StateTransition::WorkflowCompleted { workflow_id, .. } => {
+                    self.ui_state.status_message = format!("✓ Workflow {} completed", workflow_id);
+                }
+                StateTransition::RecoveryCheckpointSaved { checkpoint_id, .. } => {
+                    self.ui_state.status_message =
+                        format!("💾 Checkpoint {} saved", checkpoint_id);
+                }
+                StateTransition::MemoryStarted { .. } => {
+                    self.ui_state.status_message = "🧠 Memory operations started".to_string();
+                }
+                StateTransition::MemoryCompleted { .. } => {
+                    self.ui_state.status_message = "✓ Memory operations completed".to_string();
+                }
+                StateTransition::SessionIdle { session_id, .. } => {
+                    self.ui_state.status_message = format!("⏸ Session {} idle", session_id);
+                }
+                StateTransition::ExecutionStateChanged { status } => {
+                    self.ui_state.status_message = format!("Status: {}", status);
+                }
+                StateTransition::ExecutionCompleted { execution_id, .. } => {
+                    self.ui_state.status_message = format!("✓ Execution {} completed", execution_id);
+                }
+                StateTransition::ExecutionFailed { execution_id, error, .. } => {
+                    self.ui_state.status_message =
+                        format!("✗ Execution {} failed: {}", execution_id, error);
+                }
+                StateTransition::ExecutionCancelled { execution_id, .. } => {
+                    self.ui_state.status_message =
+                        format!("⊘ Execution {} cancelled", execution_id);
+                }
+                StateTransition::ExecutionCreated { execution_id, .. } => {
+                    self.ui_state.status_message = format!("✓ Execution {} created", execution_id);
+                }
+                StateTransition::CapStarted { request_id, .. } => {
+                    self.ui_state.status_message = format!("🔧 CAP started: {}", request_id);
+                }
+                StateTransition::CapCompleted { request_id, .. } => {
+                    self.ui_state.status_message = format!("✓ CAP completed: {}", request_id);
+                }
+                StateTransition::GambitPlanningStarted { request_id, .. } => {
+                    self.ui_state.status_message = format!("🎯 Gambit planning started: {}", request_id);
+                }
+                StateTransition::GambitPlanningCompleted { request_id, .. } => {
+                    self.ui_state.status_message = format!("✓ Gambit planning completed: {}", request_id);
+                }
                 _ => {}
             }
         }
@@ -553,22 +615,18 @@ impl Ui {
                 };
 
                 let sanitized_summary = sanitize_terminal_output(&entry.payload_summary);
+                let timestamp_str = &entry.timestamp[11..19]; // HH:MM:SS
 
-                ListItem::new(vec![
-                    Line::from(vec![
-                        Span::styled(format!("{:>4} ", entry.sequence), seq_style),
-                        Span::styled(format!("{:<25} ", entry.event_type), event_style),
-                        Span::raw(sanitized_summary),
-                    ]),
-                    Line::from(vec![
-                        Span::styled("     ", Style::default()),
-                        Span::styled(
-                            &entry.timestamp[11..19],
-                            Style::default().fg(Color::DarkGray),
-                        ),
-                        Span::raw("  "),
-                    ]),
-                ])
+                // Single line per event: seq | event_type | summary | timestamp
+                let line = Line::from(vec![
+                    Span::styled(format!("{:>4} ", entry.sequence), seq_style),
+                    Span::styled(format!("{:<25} ", entry.event_type), event_style),
+                    Span::raw(sanitized_summary),
+                    Span::raw("  "),
+                    Span::styled(timestamp_str, Style::default().fg(Color::DarkGray)),
+                ]);
+
+                ListItem::new(line)
             })
             .collect();
 

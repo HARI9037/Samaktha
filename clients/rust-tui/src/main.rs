@@ -185,7 +185,14 @@ impl App {
         let execution_completed_clone = execution_completed.clone();
         tokio::spawn(async move {
             let mut after_sequence = 0;
+            let mut reconnect_attempt = 0u32;
             loop {
+                // Check early if execution completed - don't even try to reconnect
+                if execution_completed_clone.load(Ordering::Acquire) {
+                    info!("Execution already completed, stopping SSE stream task");
+                    break;
+                }
+
                 match Self::stream_events_with_reconnect(
                     transport.clone(),
                     &exec_id,
@@ -197,6 +204,12 @@ impl App {
                     Ok(mut stream) => {
                         let mut _stream_ended_normally = false;
                         while let Some(result) = stream.next().await {
+                            // Check if execution completed before processing next event
+                            if execution_completed_clone.load(Ordering::Acquire) {
+                                info!("Execution completed during stream processing, stopping");
+                                break;
+                            }
+
                             match result {
                                 Ok(sse_event) => {
                                     // Decode SSE event into EventEnvelope
@@ -239,6 +252,20 @@ impl App {
                                     }
                                 }
                                 Err(e) => {
+                                    // Check if execution completed before handling error
+                                    if execution_completed_clone.load(Ordering::Acquire) {
+                                        info!("Execution completed, not sending error to main loop");
+                                        break;
+                                    }
+
+                                    // Check for rate limiting (429) - if execution completed, don't reconnect
+                                    if let TransportError::HttpError { status, .. } = &e {
+                                        if *status == 429 && execution_completed_clone.load(Ordering::Acquire) {
+                                            info!("Rate limited but execution completed, stopping SSE stream");
+                                            break;
+                                        }
+                                    }
+
                                     if let Err(_) = event_tx.send(Err(e)) {
                                         return;
                                     }
@@ -254,6 +281,20 @@ impl App {
                         }
                     }
                     Err(e) => {
+                        // Check if execution completed before handling error
+                        if execution_completed_clone.load(Ordering::Acquire) {
+                            info!("Execution completed, stopping SSE stream after error");
+                            break;
+                        }
+
+                        // Check for rate limiting (429) - if execution completed, don't reconnect
+                        if let TransportError::HttpError { status, .. } = &e {
+                            if *status == 429 && execution_completed_clone.load(Ordering::Acquire) {
+                                info!("Rate limited but execution completed, stopping SSE stream");
+                                break;
+                            }
+                        }
+
                         if let Err(_) = event_tx.send(Err(e)) {
                             return;
                         }
@@ -266,13 +307,26 @@ impl App {
                 if !reconnect {
                     break;
                 }
-                // If stream ended normally and execution completed, don't reconnect
+                // If execution completed, don't reconnect
                 if execution_completed_clone.load(Ordering::Acquire) {
                     info!("Execution completed, stopping reconnect loop");
                     break;
                 }
-                // Wait before reconnecting
-                tokio::time::sleep(Duration::from_secs(1)).await;
+
+                // Exponential backoff for reconnect attempts (like transport layer)
+                reconnect_attempt += 1;
+                let base_delay = 500u64; // ms
+                let max_delay = 30_000u64; // 30 seconds max
+                let delay_ms = (base_delay * 2_u64.pow(reconnect_attempt.saturating_sub(1))).min(max_delay);
+                // Add jitter (±20%)
+                let jitter = (delay_ms as f64 * 0.2 * (rand::random::<f64>() * 2.0 - 1.0)) as i64;
+                let delay_ms = ((delay_ms as i64 + jitter).max(base_delay as i64)).min(max_delay as i64) as u64;
+
+                warn!(
+                    "SSE stream disconnected (attempt {}), reconnecting in {}ms",
+                    reconnect_attempt, delay_ms
+                );
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
         });
 

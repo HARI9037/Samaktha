@@ -417,6 +417,10 @@ impl ExecutionStateMachine {
                         });
                         state.status = new_status;
                     }
+                    // Also emit ExecutionStateChanged for UI display
+                    transitions.push(StateTransition::ExecutionStateChanged {
+                        status: new_status_str.to_string(),
+                    });
                 }
             }
 
@@ -428,6 +432,22 @@ impl ExecutionStateMachine {
                     });
                     state.status = ExecutionStatus::Completed;
                     state.result_available = true;
+                }
+                // Also emit ExecutionCompleted for UI display
+                transitions.push(StateTransition::ExecutionCompleted {
+                    execution_id: envelope.execution_id.clone(),
+                    session_id: envelope.session_id.clone(),
+                });
+                // Check if the payload contains the assistant reply content
+                // This is a fallback if ASSISTANT.MESSAGE_COMPLETED wasn't received
+                if let Some(content) = envelope.payload.get("content").and_then(|v| v.as_str()) {
+                    if !content.is_empty() && state.assistant_buffer.is_empty() {
+                        transitions.push(StateTransition::AssistantMessageCompleted {
+                            content: content.to_string(),
+                            finish_reason: "execution_completed".to_string(),
+                            usage: envelope.payload.get("usage").cloned().unwrap_or_default(),
+                        });
+                    }
                 }
             }
 
@@ -446,6 +466,16 @@ impl ExecutionStateMachine {
                     state.status = ExecutionStatus::Failed;
                     state.error = Some(error_msg);
                 }
+                // Also emit ExecutionFailed for UI display
+                transitions.push(StateTransition::ExecutionFailed {
+                    execution_id: envelope.execution_id.clone(),
+                    error: envelope
+                        .payload
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown error")
+                        .to_string(),
+                });
             }
 
             "EXECUTION.CANCELLED" => {
@@ -456,6 +486,10 @@ impl ExecutionStateMachine {
                     });
                     state.status = ExecutionStatus::Cancelled;
                 }
+                // Also emit ExecutionCancelled for UI display
+                transitions.push(StateTransition::ExecutionCancelled {
+                    execution_id: envelope.execution_id.clone(),
+                });
             }
 
             // Approval events
@@ -785,6 +819,236 @@ impl ExecutionStateMachine {
                 });
             }
 
+            // Provider events
+            "PROVIDER.STARTED" => {
+                let provider = envelope
+                    .payload
+                    .get("provider_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let model = envelope
+                    .payload
+                    .get("model_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                transitions.push(StateTransition::ProviderStarted {
+                    provider_id: provider.to_string(),
+                    model_id: model.to_string(),
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+            "PROVIDER.COMPLETED" => {
+                transitions.push(StateTransition::ProviderCompleted {
+                    provider_id: envelope
+                        .payload
+                        .get("provider_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    model_id: envelope
+                        .payload
+                        .get("model_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+
+            // Task events
+            "TASK.STARTED" => {
+                transitions.push(StateTransition::TaskStarted {
+                    task_id: envelope
+                        .payload
+                        .get("task_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    workflow_id: envelope
+                        .payload
+                        .get("workflow_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+            "TASK.COMPLETED" => {
+                transitions.push(StateTransition::TaskCompleted {
+                    task_id: envelope
+                        .payload
+                        .get("task_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    workflow_id: envelope
+                        .payload
+                        .get("workflow_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+
+            // Workflow events
+            "WORKFLOW.SCHEDULED" => {
+                transitions.push(StateTransition::WorkflowScheduled {
+                    workflow_id: envelope
+                        .payload
+                        .get("workflow_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+            "WORKFLOW.COMPLETED" => {
+                transitions.push(StateTransition::WorkflowCompleted {
+                    workflow_id: envelope
+                        .payload
+                        .get("workflow_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+
+            // Recovery events
+            "RECOVERY.CHECKPOINT_SAVED" => {
+                transitions.push(StateTransition::RecoveryCheckpointSaved {
+                    checkpoint_id: envelope
+                        .payload
+                        .get("checkpoint_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+
+            // Memory events
+            "MEMORY.STARTED" => {
+                transitions.push(StateTransition::MemoryStarted {
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+            "MEMORY.COMPLETED" => {
+                transitions.push(StateTransition::MemoryCompleted {
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+
+            // Session events
+            "SESSION.IDLE" => {
+                transitions.push(StateTransition::SessionIdle {
+                    session_id: envelope
+                        .payload
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                });
+            }
+
+            // Execution.CREATED
+            "EXECUTION.CREATED" => {
+                transitions.push(StateTransition::ExecutionCreated {
+                    execution_id: envelope.execution_id.clone(),
+                    session_id: envelope.session_id.clone(),
+                });
+            }
+
+            // CAP events
+            "CAP.STARTED" => {
+                transitions.push(StateTransition::CapStarted {
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+            "CAP.COMPLETED" => {
+                transitions.push(StateTransition::CapCompleted {
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+
+            // Gambit events
+            "GAMBIT.PLANNING_STARTED" => {
+                transitions.push(StateTransition::GambitPlanningStarted {
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+            "GAMBIT.PLANNING_COMPLETED" => {
+                transitions.push(StateTransition::GambitPlanningCompleted {
+                    request_id: envelope
+                        .payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+
             _ => {
                 debug!("Unknown event type: {}", envelope.event_type);
                 transitions.push(StateTransition::UnknownEvent {
@@ -910,6 +1174,86 @@ pub enum StateTransition {
         event_type: String,
         payload: serde_json::Value,
     },
+    // Provider events
+    ProviderStarted {
+        provider_id: String,
+        model_id: String,
+        request_id: String,
+    },
+    ProviderCompleted {
+        provider_id: String,
+        model_id: String,
+        request_id: String,
+    },
+    // Task events
+    TaskStarted {
+        task_id: String,
+        workflow_id: String,
+        request_id: String,
+    },
+    TaskCompleted {
+        task_id: String,
+        workflow_id: String,
+        request_id: String,
+    },
+    // Workflow events
+    WorkflowScheduled {
+        workflow_id: String,
+        request_id: String,
+    },
+    WorkflowCompleted {
+        workflow_id: String,
+        request_id: String,
+    },
+    // Recovery events
+    RecoveryCheckpointSaved {
+        checkpoint_id: String,
+        request_id: String,
+    },
+    // Memory events
+    MemoryStarted {
+        request_id: String,
+    },
+    MemoryCompleted {
+        request_id: String,
+    },
+    // Session events
+    SessionIdle {
+        session_id: String,
+    },
+    // Execution events
+    ExecutionStateChanged {
+        status: String,
+    },
+    ExecutionCreated {
+        execution_id: String,
+        session_id: String,
+    },
+    ExecutionCompleted {
+        execution_id: String,
+        session_id: String,
+    },
+    ExecutionFailed {
+        execution_id: String,
+        error: String,
+    },
+    ExecutionCancelled {
+        execution_id: String,
+    },
+    // CAP events
+    CapStarted {
+        request_id: String,
+    },
+    CapCompleted {
+        request_id: String,
+    },
+    // Gambit events
+    GambitPlanningStarted {
+        request_id: String,
+    },
+    GambitPlanningCompleted {
+        request_id: String,
+    },
 }
 
 /// Summarize payload for display
@@ -952,6 +1296,11 @@ fn summarize_payload(event_type: &str, payload: &serde_json::Value) -> String {
             .unwrap_or_else(|| "assistant started".to_string()),
         "ASSISTANT.TOKEN" => "token".to_string(),
         "ASSISTANT.MESSAGE_COMPLETED" => "assistant completed".to_string(),
+        "EXECUTION.CREATED" => "execution created".to_string(),
+        "CAP.STARTED" => "cap started".to_string(),
+        "CAP.COMPLETED" => "cap completed".to_string(),
+        "GAMBIT.PLANNING_STARTED" => "gambit planning started".to_string(),
+        "GAMBIT.PLANNING_COMPLETED" => "gambit planning completed".to_string(),
         _ => format!("{} event", event_type),
     }
 }
@@ -1074,7 +1423,11 @@ mod tests {
             task_id: None,
         };
         let transitions = sm.process_event(envelope).unwrap();
-        assert_eq!(transitions.len(), 0); // No status change (same status)
+        assert_eq!(transitions.len(), 1); // ExecutionStateChanged emitted even when status unchanged
+        assert!(matches!(
+            transitions[0],
+            StateTransition::ExecutionStateChanged { .. }
+        ));
         assert_eq!(sm.expected_sequence(), 2);
     }
 
@@ -1113,10 +1466,10 @@ mod tests {
             task_id: None,
         };
         let result = sm.process_event(envelope);
-        // Gap should produce Resynchronized transition, not error
+        // Gap should produce Resynchronized transition + ExecutionStateChanged from apply_event
         assert!(result.is_ok());
         let transitions = result.unwrap();
-        assert_eq!(transitions.len(), 1);
+        assert_eq!(transitions.len(), 2);
         assert!(matches!(
             &transitions[0],
             StateTransition::Resynchronized {
@@ -1124,6 +1477,10 @@ mod tests {
                 actual: 3,
                 ..
             }
+        ));
+        assert!(matches!(
+            transitions[1],
+            StateTransition::ExecutionStateChanged { .. }
         ));
     }
 
@@ -1220,13 +1577,17 @@ mod tests {
             task_id: None,
         };
         let transitions = sm.process_event(envelope).unwrap();
-        assert_eq!(transitions.len(), 1);
+        assert_eq!(transitions.len(), 2); // StatusChanged + ExecutionCompleted
         assert!(matches!(
             transitions[0],
             StateTransition::StatusChanged {
                 from: ExecutionStatus::Running,
                 to: ExecutionStatus::Completed
             }
+        ));
+        assert!(matches!(
+            transitions[1],
+            StateTransition::ExecutionCompleted { .. }
         ));
         assert!(sm.is_terminal());
     }
