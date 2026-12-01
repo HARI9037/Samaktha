@@ -14,6 +14,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Mapping
 
+from app.config.settings import DEFAULT_DDGS_BACKEND
 from app.paths import ApplicationPaths, get_application_paths
 
 
@@ -43,7 +44,7 @@ def default_settings_document(paths: ApplicationPaths | None = None) -> dict[str
             "openrouter": {"enabled": False, "verified": False, "model": "openai/gpt-oss-120b", "credential_id": ""},
             "local": {"enabled": False, "verified": False, "endpoint": "", "model": ""},
         },
-        "search": {"enabled": True, "verified": False, "provider": "ddgs", "backend": "duckduckgo", "searxng_url": "", "brave_credential_id": ""},
+        "search": {"enabled": True, "verified": False, "provider": "ddgs", "backend": DEFAULT_DDGS_BACKEND, "searxng_url": "", "brave_credential_id": ""},
         "local_capabilities": {
             "filesystem": True,
             "memory": True,
@@ -93,7 +94,18 @@ class SettingsStore:
         if not isinstance(loaded, dict):
             raise SettingsStoreError("Samaktha settings must be a TOML table.")
         _reject_secret_fields(loaded)
-        return _deep_merge(base, loaded)
+        document = _deep_merge(base, loaded)
+        search = document.get("search")
+        if (
+            isinstance(search, dict)
+            and str(search.get("provider", "")).strip().lower() == "ddgs"
+            and str(search.get("backend", "")).strip().lower() == "lite"
+        ):
+            # ``lite`` is not a DDGS engine key; DDGS silently falls back to
+            # randomized auto selection when given it. Replace that legacy
+            # setting with a known-valid multi-engine selection.
+            search["backend"] = DEFAULT_DDGS_BACKEND
+        return document
 
     def save(self, document: Mapping[str, Any]) -> None:
         payload = deepcopy(dict(document))
@@ -136,7 +148,7 @@ def application_settings_overrides(document: Mapping[str, Any]) -> dict[str, Any
         # capability is disabled, then keeps the registered tool unavailable.
         "search_provider": search.get("provider", "ddgs"),
         "internet_search_enabled": bool(search.get("enabled", True)),
-        "ddgs_backend": search.get("backend", "duckduckgo"),
+        "ddgs_backend": search.get("backend", DEFAULT_DDGS_BACKEND),
         "searxng_url": search.get("searxng_url", ""),
         "shell_enabled": bool(shell.get("enabled", False)),
     }

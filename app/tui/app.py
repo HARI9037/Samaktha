@@ -84,17 +84,7 @@ class MainScreen(Screen):
         self._attach_history()
         self.query_one("#user-input").focus()
 
-        # Wire the RuntimeEventBus to the widgets
-        session_id = self._active_session_id or "default"
-        if self._runtime is not None and hasattr(self._runtime, "get_event_bus"):
-            bus = self._runtime.get_event_bus(session_id)
-            
-            status_bar = self.query_one("#runtime-status-bar", StatusBar)
-            status_bar.attach_bus(bus)
-            
-            conv = self.query_one("#conversation", ConversationPanel)
-            if hasattr(conv, "attach_bus"):
-                conv.attach_bus(bus)
+        self._attach_runtime_bus()
 
         # Initialize voice session if runtime is available
         if self._runtime is not None:
@@ -141,6 +131,14 @@ class MainScreen(Screen):
             input_bar.set_session_history(history)
         except Exception:
             pass
+
+    def _attach_runtime_bus(self) -> None:
+        """Bind event-driven widgets to the active session's runtime bus."""
+        if self._runtime is None or not hasattr(self._runtime, "get_event_bus"):
+            return
+        bus = self._runtime.get_event_bus(self._active_session_id or "default")
+        self.query_one("#runtime-status-bar", StatusBar).attach_bus(bus)
+        self.query_one("#conversation", ConversationPanel).attach_bus(bus)
 
     # ------------------------------------------------------------------
     # Actions (Keyboard Shortcuts)
@@ -206,6 +204,7 @@ class MainScreen(Screen):
             def switch_session(sid: str | None) -> None:
                 if sid:
                     self._active_session_id = sid
+                    self._attach_runtime_bus()
             self.app.push_screen(SessionBrowser(self._runtime.session_manager), switch_session)
 
     # ------------------------------------------------------------------
@@ -385,6 +384,7 @@ class MainScreen(Screen):
                 self._message_count = int(result.payload.get("message_count") or 0)
                 self._histories.setdefault(session_id, ShellHistory())
             self._attach_history()
+            self._attach_runtime_bus()
         elif action == "delete_session_pending":
             self._pending_delete = result.payload.get("session_id")
 
@@ -465,6 +465,8 @@ class MainScreen(Screen):
         """
         conv = self.query_one("#conversation", ConversationPanel)
         started = False
+        pending_search_failure: ConversationMessage | None = None
+        search_failure_message: str | None = None
         try:
             async for item in stream:
                 if not isinstance(item, dict):
@@ -473,8 +475,28 @@ class MainScreen(Screen):
                 # Check for structured protocol events (M3/M5)
                 event_type = item.get("event_type")
                 if event_type:
-                    # Structured protocol event - create ConversationMessage with proper content structure
+                    # Assistant lifecycle events duplicate the user-facing
+                    # provider stream and expose internal request metadata.
+                    if event_type.startswith("ASSISTANT."):
+                        continue
+                    if event_type == "SEARCH.STARTED":
+                        # A new attempt may recover from the preceding empty
+                        # response. Hold failures until the logical search ends.
+                        pending_search_failure = None
+                        search_failure_message = None
+                        continue
                     content = item.get("content", {})
+                    payload = content.get("payload", {}) if isinstance(content, dict) else {}
+                    if event_type == "SEARCH.FAILED":
+                        search_failure_message = str(payload.get("error_message") or "")
+                        pending_search_failure = ConversationMessage(
+                            role="tool", content=content, markdown=False
+                        )
+                        continue
+                    if event_type == "SEARCH.COMPLETED":
+                        pending_search_failure = None
+                        search_failure_message = None
+                    # Structured protocol event - create ConversationMessage with proper content structure
                     if isinstance(content, dict) and "event_type" in content:
                         # Already properly structured for renderer
                         msg = ConversationMessage(role="tool", content=content, markdown=False)
@@ -505,11 +527,17 @@ class MainScreen(Screen):
                         conv.append_tool_output(content, action=item.get("action"), show_header=True)
                 elif etype == "error":
                     conv.hide_typing_indicator()
+                    error_text = str(content)
+                    if search_failure_message and search_failure_message in error_text:
+                        continue
                     conv.append_error(content)
         except Exception as exc:
             conv.hide_typing_indicator()
             conv.append_error(f"⚠ {error_prefix}: {exc}")
         finally:
+            if pending_search_failure is not None:
+                conv._append_message(pending_search_failure)
+                conv.scroll_end(animate=False)
             conv.append_assistant_end()
             self._restore_input_bar()
 

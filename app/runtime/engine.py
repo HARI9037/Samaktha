@@ -315,10 +315,22 @@ class RuntimeEngine(Runtime):
                     recovery_safe=side_effect != SideEffectClass.NON_IDEMPOTENT_MUTATION,
                 )
             result = await self._run_once(context, task, routing)
+            empty_search_retry = (
+                task.action_type == "tool"
+                and task.metadata.get("tool") == "internet"
+                and str(task.inputs.get("action") or "search").lower() in {"search", "news"}
+                and result.status == TaskStatus.FAILED
+                and result.metadata.get("failure_type") == "empty"
+                and attempt == 1
+            )
             failure_type = classify_failure(
-                result.metadata.get("failure_type")
-                or result.metadata.get("provider_finish_reason")
-                or result.error,
+                FailureType.TRANSIENT_PROVIDER_FAILURE
+                if empty_search_retry
+                else (
+                    result.metadata.get("failure_type")
+                    or result.metadata.get("provider_finish_reason")
+                    or result.error
+                ),
                 action_type=task.action_type,
             )
             outcome = self._operation_outcome(task, result)
@@ -351,7 +363,7 @@ class RuntimeEngine(Runtime):
                 return result
             if context.metadata.get("cancel_requested"):
                 return result
-            if not self._retry_policy.allows(
+            if not empty_search_retry and not self._retry_policy.allows(
                 failure_type,
                 attempt=attempt,
                 side_effect=side_effect,

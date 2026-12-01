@@ -49,14 +49,18 @@ class FakeDDGS:
         return self.news_results
 
 
-def _provider(client: FakeDDGS, *, timeout: float = 10.0):
+def _provider(
+    client: FakeDDGS, *, timeout: float = 10.0, backend: str = "duckduckgo"
+):
     constructor_calls: list[dict] = []
 
     def factory(**kwargs):
         constructor_calls.append(kwargs)
         return client
 
-    return DDGSSearchProvider(timeout=timeout, client_factory=factory), constructor_calls
+    return DDGSSearchProvider(
+        timeout=timeout, backend=backend, client_factory=factory
+    ), constructor_calls
 
 
 def _failure_log(caplog: pytest.LogCaptureFixture) -> str:
@@ -128,6 +132,17 @@ async def test_general_search_uses_text_and_normalizes_results() -> None:
     assert result.source_id == ""
     assert result.rank is None
     assert result.meta == {}
+
+
+@pytest.mark.asyncio
+async def test_invalid_ddgs_backend_fails_as_configuration_instead_of_auto_fallback() -> None:
+    client = FakeDDGS(text_results=[])
+    provider, _ = _provider(client, backend="lite")
+
+    with pytest.raises(SearchConfigError, match="backend is not supported"):
+        await provider.search("query")
+
+    assert client.calls == []
 
 
 @pytest.mark.asyncio

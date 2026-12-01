@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterable
 
 from app.config.credentials import CredentialStore, CredentialStoreError
+from app.config.settings import DEFAULT_DDGS_BACKEND
 from app.config.store import CURRENT_SETUP_VERSION, SettingsStore, SettingsStoreError
 from app.paths import ApplicationPaths, get_application_paths
 from app.setup.models import ValidationResult, ValidationStatus
@@ -207,7 +208,7 @@ class SetupValidator:
         if not search.get("enabled", True):
             return ValidationResult(validator_id="search", label="Internet Search", status=ValidationStatus.DISABLED, detail="disabled by user")
         provider = str(search.get("provider", "ddgs"))
-        configured = provider == "ddgs" and search.get("backend") == "duckduckgo"
+        configured = provider == "ddgs" and search.get("backend") == DEFAULT_DDGS_BACKEND
         if provider == "searxng":
             configured = bool(search.get("searxng_url"))
         if provider == "brave":

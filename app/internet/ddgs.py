@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from app.internet.models import (
     SearchAuthError,
     SearchConfigError,
+    SearchError,
     SearchHTTPError,
     SearchNetworkError,
     SearchProviderError,
@@ -52,7 +53,7 @@ class _DDGSStageFailure(Exception):
 class DDGSSearchProvider(SearchProvider):
     """Bounded async adapter over the maintained :mod:`ddgs` package.
 
-    Uses DuckDuckGo as the default backend for both web and news search.
+    Uses the configured DDGS engines for web and news search.
     """
 
     name = "ddgs"
@@ -77,6 +78,11 @@ class DDGSSearchProvider(SearchProvider):
         instead of making a correctly composed provider look absent.
         """
         return True
+
+    @property
+    def backend(self) -> str:
+        """Return the selected DDGS backend for runtime diagnostics."""
+        return self._backend
 
     async def search(
         self,
@@ -166,9 +172,35 @@ class DDGSSearchProvider(SearchProvider):
         if factory is None:
             try:
                 from ddgs import DDGS
+                from ddgs.engines import ENGINES
             except ImportError as exc:
                 raise _DDGSStageFailure("dependency_import", exc) from exc
             factory = DDGS
+        else:
+            try:
+                from ddgs.engines import ENGINES
+            except ImportError as exc:
+                raise _DDGSStageFailure("dependency_import", exc) from exc
+
+        allowed_backends = {
+            engine
+            for engines in (ENGINES.get("text", {}), ENGINES.get("news", {}))
+            for engine in engines
+        } | {"auto", "all"}
+        requested_backends = {
+            engine.strip() for engine in self._backend.split(",") if engine.strip()
+        }
+        unsupported_backends = requested_backends - allowed_backends
+        if not requested_backends or unsupported_backends:
+            unsupported = ", ".join(sorted(unsupported_backends)) or "<empty>"
+            raise _DDGSStageFailure(
+                "backend_validation",
+                SearchConfigError(
+                    "Configured DDGS backend is not supported: "
+                    f"{unsupported}; available: "
+                    f"{', '.join(sorted(allowed_backends))}."
+                ),
+            )
         try:
             client = factory(timeout=max(1, math.ceil(timeout)), verify=True)
         except Exception as exc:
@@ -177,7 +209,8 @@ class DDGSSearchProvider(SearchProvider):
             method = client.news if category == "news" else client.text
         except Exception as exc:
             raise _DDGSStageFailure("method_selection", exc) from exc
-        # Use configured backend (default: duckduckgo) instead of "auto"
+        # Pass only validated engine names; unknown names can otherwise make
+        # DDGS silently fall back to randomized "auto" engine selection.
         try:
             return method(query, max_results=max_results, backend=self._backend)
         except Exception as exc:
@@ -285,7 +318,7 @@ class DDGSSearchProvider(SearchProvider):
 
     @staticmethod
     def _map_sanitized(exc: Exception, *, stage: str) -> Exception:
-        if isinstance(exc, SearchProviderError):
+        if isinstance(exc, SearchError):
             return exc
         if stage == "dependency_import" and isinstance(exc, ImportError):
             return SearchConfigError(

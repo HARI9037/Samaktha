@@ -1,21 +1,22 @@
-"""DDGS SearchProvider live backend tests (lite backend verification)."""
+"""DDGS SearchProvider live backend tests (supported multi-engine backend)."""
 
 from __future__ import annotations
 
 import pytest
 
 from app.internet.ddgs import DDGSSearchProvider
+from app.config.settings import DEFAULT_DDGS_BACKEND
 
 
-class TestDDGSLiteBackend:
-    """Live tests that verify the 'lite' backend returns actual search results."""
+class TestDDGSMultiEngineBackend:
+    """Live tests that verify configured DDGS engines return actual results."""
 
     @pytest.mark.asyncio
     @pytest.mark.network
-    async def test_ddgs_lite_backend_returns_results(self) -> None:
-        """Verify 'lite' backend works and returns structured results."""
+    async def test_ddgs_multi_engine_backend_returns_results(self) -> None:
+        """Verify configured valid engines return structured results."""
         # Use longer timeout for live network test
-        provider = DDGSSearchProvider(backend="lite", timeout=30.0)
+        provider = DDGSSearchProvider(backend=DEFAULT_DDGS_BACKEND, timeout=30.0)
         results = await provider.search("test query", max_results=5)
 
         assert results.total > 0
@@ -30,9 +31,9 @@ class TestDDGSLiteBackend:
 
     @pytest.mark.asyncio
     @pytest.mark.network
-    async def test_ddgs_lite_backend_news_returns_results(self) -> None:
-        """Verify 'lite' backend works for news search."""
-        provider = DDGSSearchProvider(backend="lite", timeout=30.0)
+    async def test_ddgs_multi_engine_backend_news_returns_results(self) -> None:
+        """Verify a configured news search returns normalized results."""
+        provider = DDGSSearchProvider(backend=DEFAULT_DDGS_BACKEND, timeout=30.0)
         results = await provider.news("technology news", max_results=3)
 
         # News may return empty, but should not error

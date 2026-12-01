@@ -17,7 +17,7 @@ import pytest
 import app.core.app as core_app
 from app.agent.models import AgentEvent
 from app.agent.production import ProductionAgentRuntime
-from app.config.settings import Settings
+from app.config.settings import DEFAULT_DDGS_BACKEND, Settings
 from app.core.contracts.planning import (
     FreshnessRequirement,
     GoalIntent,
@@ -85,6 +85,10 @@ def tui_search_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         mock_agent=True,
     )
     monkeypatch.setattr(core_app, "ProviderSettings", lambda: provider_settings)
+    monkeypatch.setattr(
+        "app.config.runtime_config.resolve_provider_settings",
+        lambda **_kwargs: provider_settings,
+    )
     workspace = tmp_path / "workspace"
     settings = Settings(
         _env_file=None,
@@ -110,6 +114,7 @@ def tui_search_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     provider = orchestrator.internet_tool.provider
     assert isinstance(provider, DDGSSearchProvider)
+    assert provider.backend == DEFAULT_DDGS_BACKEND
     search = _FakeDDGSClient()
     provider._client_factory = lambda **_kwargs: search
     runtime = ProductionAgentRuntime(orchestrator)
@@ -246,7 +251,16 @@ async def test_real_tui_explicit_search_pauses_then_executes_governed_ddgs_once(
     ]
     completed = orchestrator.execution_coordinator.inspect_execution(execution_id)
 
-    assert completed.status.value == "completed"
+    assert completed.status.value == "completed", (completed.error, completed.metadata)
+    search_events = [
+        chunk for chunk in after if chunk.get("event_type") == "SEARCH.COMPLETED"
+    ]
+    assert len(search_events) == 1
+    search_payload = search_events[0]["content"]["payload"]
+    assert search_payload["backend"] == DEFAULT_DDGS_BACKEND
+    assert search_payload["result_count"] == 2
+    assert search_payload["results"][0]["title"] == "Current Result Alpha"
+    assert search_payload["results"][0]["snippet"] == "Verified current evidence alpha."
     assert search.calls == 1
     assert len(model.payloads) == 1
     messages = model.payloads[0]["messages"]
@@ -264,6 +278,56 @@ async def test_real_tui_explicit_search_pauses_then_executes_governed_ddgs_once(
     assert "Grounded search synthesis" in rendered
     assert "I don't know that yet." not in rendered
     assert "I can't determine that from my available knowledge." not in rendered
+
+
+@pytest.mark.asyncio
+async def test_empty_ddgs_response_is_retried_once_before_reporting_failure(
+    tui_search_runtime,
+):
+    runtime, orchestrator, search, model = tui_search_runtime
+    session_id = "tui-search-empty-retry"
+    pause_events: list[dict[str, Any]] = []
+    orchestrator.execution_coordinator.create_session(session_id=session_id)
+    runtime._event_callback = lambda event, payload: (
+        pause_events.append(payload)
+        if event == AgentEvent.PAUSE_REQUESTED
+        else None
+    )
+
+    async for _chunk in runtime.handle_message(
+        session_id, "search and list latest Gemini models"
+    ):
+        pass
+    assert len(pause_events) == 1
+
+    original_text = search.text
+    provider_calls = 0
+
+    def empty_once_then_results(query: str, **kwargs):
+        nonlocal provider_calls
+        provider_calls += 1
+        return [] if provider_calls == 1 else original_text(query, **kwargs)
+
+    search.text = empty_once_then_results
+    after = [
+        chunk
+        async for chunk in runtime.resume(
+            session_id,
+            pause_events[0]["task_id"],
+            {"approval_decision": "allow", "approval_reasons": ["retry test"]},
+        )
+    ]
+
+    assert provider_calls == 2
+    search_events = [chunk.get("event_type") for chunk in after]
+    assert "SEARCH.FAILED" in search_events
+    assert "SEARCH.COMPLETED" in search_events
+    assert any(
+        chunk.get("event_type") == "SEARCH.COMPLETED"
+        and chunk["content"]["payload"]["result_count"] == 2
+        for chunk in after
+    )
+    assert len(model.payloads) == 1
 
 
 @pytest.mark.asyncio

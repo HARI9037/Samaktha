@@ -88,6 +88,11 @@ class InternetTool(Tool):
         """The explicitly injected canonical search provider."""
         return self._provider
 
+    @property
+    def backend(self) -> str:
+        """Return the active provider/backend label for runtime diagnostics."""
+        return str(getattr(self._provider, "backend", self._provider.name))
+
     # ------------------------------------------------------------------
     # Tool interface
     # ------------------------------------------------------------------
@@ -143,6 +148,7 @@ class InternetTool(Tool):
             return ToolResult(
                 ok=False,
                 error=guidance,
+                metadata={"failure_type": SearchFailureKind.CONFIGURATION.value, "backend": self.backend},
             )
 
         max_results = self._policy.max_results
@@ -170,21 +176,21 @@ class InternetTool(Tool):
             return ToolResult(
                 ok=False,
                 error=str(exc),
-                metadata={"failure_type": self._failure_kind(exc).value},
+                metadata={"failure_type": self._failure_kind(exc).value, "backend": self.backend},
             )
         except Exception as exc:  # pragma: no cover - defensive boundary
             log.warning("InternetTool: unexpected search failure: %s", exc, exc_info=True)
             return ToolResult(
                 ok=False,
                 error=f"Search failed: {exc}",
-                metadata={"failure_type": SearchFailureKind.UNKNOWN.value},
+                metadata={"failure_type": SearchFailureKind.UNKNOWN.value, "backend": self.backend},
             )
 
         if not response.results:
             return ToolResult(
                 ok=False,
                 error="Search completed but returned no results.",
-                metadata={"failure_type": SearchFailureKind.EMPTY.value},
+                metadata={"failure_type": SearchFailureKind.EMPTY.value, "backend": self.backend},
             )
 
         ranked = self._ranker.rank(response)
@@ -299,6 +305,7 @@ class InternetTool(Tool):
             "result_count": len(response.results),
             "cached": cached,
             "provider": response.source,
+            "backend": self.backend,
             "verification": verification.model_dump(),
             "evidence_type": "runtime_search_result",
             "degraded": bool(response.metadata.get("degraded")),

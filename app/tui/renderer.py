@@ -394,7 +394,8 @@ class RenderedSearchResultsMessage(RenderedMessage):
 
                 yield Label(f"Event: {event_type}", classes="msg-system", shrink=True)
                 yield Label(f"Query: {query}", classes="msg-system", shrink=True)
-                yield Label(f"Backend: {backend}", classes="msg-system", shrink=True)
+                if backend:
+                    yield Label(f"Backend: {backend}", classes="msg-system", shrink=True)
                 if filters:
                     import json
                     yield Label(f"Filters: {json.dumps(filters, ensure_ascii=False)}", classes="msg-system", shrink=True)

@@ -48,15 +48,13 @@ class ConversationPanel(VerticalScroll):
         yield ConversationWelcome()
 
     def _dismiss_welcome(self) -> None:
-        try:
-            self.query_one("#welcome-card").remove()
-        except Exception:
-            pass
+        self.query(ConversationWelcome).remove()
 
     def reset(self) -> None:
         """Clear the transcript and restore the intentional empty state."""
         self.messages.clear()
         self.query("RenderedMessage, AgentPipelineWidget").remove()
+        self.query(ConversationWelcome).remove()
         self._pipeline = None
         self.mount(ConversationWelcome())
 

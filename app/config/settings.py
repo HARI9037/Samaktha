@@ -6,6 +6,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__, get_application_paths
 
+DEFAULT_DDGS_BACKEND = "yahoo,duckduckgo,google,brave,mojeek,startpage"
+
 
 def _default_sqlite_url() -> str:
     """Resolve SQLite URL using ApplicationPaths."""
@@ -149,7 +151,7 @@ class Settings(BaseSettings):
     search_provider: str = Field(default="ddgs")
     internet_search_enabled: bool = Field(default=True)
     ddgs_timeout: float = Field(default=10.0, gt=0, le=60)
-    ddgs_backend: str = Field(default="lite")
+    ddgs_backend: str = Field(default=DEFAULT_DDGS_BACKEND)
     searxng_url: str = Field(default="")
     searxng_timeout: float = Field(default=15.0, gt=0, le=60)
     searxng_max_retries: int = Field(default=2, ge=0, le=5)

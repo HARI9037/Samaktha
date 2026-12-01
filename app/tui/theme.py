@@ -122,7 +122,7 @@ SamakthaHeader {{
     width: 1fr;
     padding: 1 2;
     background: {SAMAKTHA_BLACK};
-    align: left top;
+    align: left bottom;
     scrollbar-color: {SAMAKTHA_ORANGE} {SAMAKTHA_BLACK};
     scrollbar-background: {SAMAKTHA_BLACK};
 }}
@@ -175,6 +175,10 @@ SamakthaHeader {{
 
 RenderedMessage {{
     width: 1fr;
+    height: auto;
+}}
+
+.msg-tool-container {{
     height: auto;
 }}
 

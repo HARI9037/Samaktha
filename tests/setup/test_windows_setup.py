@@ -15,7 +15,7 @@ from app.config.runtime_config import (
     resolve_provider_settings,
     resolve_smtp_credentials,
 )
-from app.config.settings import get_settings
+from app.config.settings import DEFAULT_DDGS_BACKEND, get_settings
 from app.config.store import CURRENT_SETUP_VERSION, SettingsStore, SettingsStoreError
 from app.core.contracts.planning import GoalIntent
 from app.core.gambit.goal_parser import GoalParser
@@ -120,7 +120,7 @@ def test_persistent_workspace_and_disabled_search_flow_into_settings(monkeypatch
     workspace = tmp_path / "bounded-workspace"
     document = store.load()
     document["workspace"]["default_path"] = str(workspace)
-    document["search"].update(enabled=False, provider="ddgs", backend="duckduckgo")
+    document["search"].update(enabled=False, provider="ddgs", backend="lite")
     store.save(document)
     monkeypatch.setattr("app.config.store.SettingsStore", lambda: store)
     get_settings.cache_clear()
@@ -128,6 +128,7 @@ def test_persistent_workspace_and_disabled_search_flow_into_settings(monkeypatch
         settings = get_settings()
         assert settings.filesystem_allowed_roots == [str(workspace)]
         assert settings.search_provider == "ddgs"
+        assert settings.ddgs_backend == DEFAULT_DDGS_BACKEND
         assert settings.internet_search_enabled is False
     finally:
         get_settings.cache_clear()
@@ -246,20 +247,43 @@ async def test_provider_connection_is_explicit_bounded_and_sanitized(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_search_connection_is_explicit_and_keeps_duckduckgo(monkeypatch, tmp_path: Path) -> None:
+async def test_search_connection_uses_supported_ddgs_backends(monkeypatch, tmp_path: Path) -> None:
     from app.internet.models import SearchResponse
 
     service, paths, _, _ = _service(tmp_path)
 
     async def search(self, query, *, max_results=5, timeout=None):
-        assert self._backend == "duckduckgo"
+        assert self._backend == DEFAULT_DDGS_BACKEND
         assert max_results == 1
-        return SearchResponse(query=query, category="web", results=[], total=0, source="ddgs")
+        from app.internet.models import SearchResult
+        return SearchResponse(
+            query=query,
+            category="web",
+            results=[SearchResult(title="Result", url="https://example.test", provider="ddgs")],
+            total=1,
+            source="ddgs",
+        )
 
     monkeypatch.setattr("app.internet.ddgs.DDGSSearchProvider.search", search)
     draft = service.new_draft().model_copy(update={"workspace_path": str(paths.workspace_root)})
     result = await service.test_search_connection(draft)
     assert result.status == ValidationStatus.PASS
+
+
+@pytest.mark.asyncio
+async def test_search_connection_fails_when_provider_returns_no_results(monkeypatch, tmp_path: Path) -> None:
+    from app.internet.models import SearchResponse
+
+    service, paths, _, _ = _service(tmp_path)
+
+    async def search(self, query, *, max_results=5, timeout=None):
+        return SearchResponse(query=query, category="web", results=[], total=0, source="ddgs")
+
+    monkeypatch.setattr("app.internet.ddgs.DDGSSearchProvider.search", search)
+    draft = service.new_draft().model_copy(update={"workspace_path": str(paths.workspace_root)})
+    result = await service.test_search_connection(draft)
+    assert result.status == ValidationStatus.FAIL
+    assert "no search results" in result.detail
 
 
 @pytest.mark.asyncio

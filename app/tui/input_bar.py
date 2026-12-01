@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import Callable, List, Optional
 
 from textual.app import ComposeResult
-from textual.containers import Horizontal
 from textual.widget import Widget
 from textual.widgets import TextArea, Label
 from textual.events import Key
@@ -98,14 +97,13 @@ class InputBar(Widget):
         self._commands = commands
 
     def compose(self) -> ComposeResult:
-        with Horizontal(id="input-bar"):
-            yield Label("❯", id="input-prompt")
-            yield ChatInputArea(
-                id="user-input",
-                show_line_numbers=False,
-                history=self._history,
-                commands=self._commands,
-            )
+        yield Label("❯", id="input-prompt")
+        yield ChatInputArea(
+            id="user-input",
+            show_line_numbers=False,
+            history=self._history,
+            commands=self._commands,
+        )
 
     def on_chat_input_area_submitted(self, event: ChatInputArea.Submitted) -> None:
         """Called when the user presses Enter."""

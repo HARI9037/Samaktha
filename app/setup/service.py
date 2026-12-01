@@ -12,7 +12,7 @@ from typing import Callable
 from app import __version__
 from app.config.credentials import CredentialStore, production_credential_store
 from app.config.runtime_config import PROVIDER_CREDENTIAL_IDS, SMTP_PASSWORD_CREDENTIAL_ID
-from app.config.settings import get_settings
+from app.config.settings import DEFAULT_DDGS_BACKEND, get_settings
 from app.config.store import CURRENT_SETUP_VERSION, SettingsStore
 from app.paths import ApplicationPaths, get_application_paths
 from app.setup.capabilities import SetupCapabilityRegistry, readiness
@@ -193,7 +193,7 @@ class SetupService:
         from app.internet import BraveSearchProvider, DDGSSearchProvider, SearXNGSearchProvider
 
         if draft.search_provider == "ddgs":
-            provider = DDGSSearchProvider(timeout=10.0, backend="duckduckgo")
+            provider = DDGSSearchProvider(timeout=10.0, backend=DEFAULT_DDGS_BACKEND)
         elif draft.search_provider == "searxng":
             provider = SearXNGSearchProvider(
                 base_url=draft.searxng_url, timeout=10.0, max_retries=0,
@@ -211,6 +211,12 @@ class SetupService:
                 validator_id="search.connection", label="Internet Search",
                 status=ValidationStatus.FAIL,
                 detail=f"{draft.search_provider} connection failed",
+            )
+        if not response.results:
+            return ValidationResult(
+                validator_id="search.connection", label="Internet Search",
+                status=ValidationStatus.FAIL,
+                detail=f"{draft.search_provider} returned no search results",
             )
         return ValidationResult(
             validator_id="search.connection", label="Internet Search",
@@ -350,7 +356,7 @@ class SetupService:
                 document["providers"][primary]["model"] = draft.provider_model
             if primary == "local":
                 document["providers"][primary]["endpoint"] = draft.provider_endpoint.strip()
-        document["search"].update({"enabled": draft.search_enabled, "verified": draft.search_verified, "provider": draft.search_provider, "backend": "duckduckgo", "searxng_url": draft.searxng_url.strip()})
+        document["search"].update({"enabled": draft.search_enabled, "verified": draft.search_verified, "provider": draft.search_provider, "backend": DEFAULT_DDGS_BACKEND, "searxng_url": draft.searxng_url.strip()})
         document["shell"]["enabled"] = draft.shell_enabled
         old_email = dict(document["email"])
         document["email"].update({"smtp_enabled": draft.smtp_enabled, "smtp_preset": draft.smtp_preset, "sender": draft.smtp_sender.strip(), "host": draft.smtp_host.strip(), "port": draft.smtp_port, "security": draft.smtp_security, "username": draft.smtp_username.strip(), "auth_verified": draft.smtp_auth_verified and not draft.remove_smtp_credential})
@@ -456,7 +462,7 @@ class SetupService:
         search = document["search"]
         search_provider = search.get("provider")
         search_configured = bool(search.get("enabled")) and (
-            (search_provider == "ddgs" and search.get("backend") == "duckduckgo")
+            (search_provider == "ddgs" and search.get("backend") == DEFAULT_DDGS_BACKEND)
             or (search_provider == "searxng" and bool(search.get("searxng_url")))
             or (search_provider == "brave" and bool(search.get("brave_credential_id")))
         )

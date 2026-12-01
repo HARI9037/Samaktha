@@ -77,7 +77,7 @@ class ProviderExecutor:
                     "model_id": routing.model_id if routing else None,
                 }
             )
-            
+
         import time
         started_at = time.perf_counter()
 
@@ -550,6 +550,22 @@ class ToolExecutor:
                     "args": list(task.inputs.keys()),
                 }
             )
+
+        action = str(task.inputs.get("action") or "search").strip().lower()
+        is_internet_search = tool_id == "internet" and action in {"search", "news"}
+        if context and context.event_bus and is_internet_search:
+            from app.core.events import RuntimeEventType
+            context.event_bus.publish(
+                RuntimeEventType.SEARCH_STARTED,
+                "internet",
+                "started",
+                trace_id=context.request_id,
+                task_id=task.task_id,
+                payload={
+                    "query": str(task.inputs.get("query") or ""),
+                    "request_id": context.request_id,
+                },
+            )
             
         import time
         started_at = time.perf_counter()
@@ -619,6 +635,51 @@ class ToolExecutor:
                 routing=routing,
                 error=str(e),
             )
+
+        if context and context.event_bus and is_internet_search:
+            from app.core.events import RuntimeEventType
+            if result.status == TaskStatus.COMPLETED:
+                search_data = result.output if isinstance(result.output, dict) else {}
+                raw_results = search_data.get("results", [])
+                display_results = [
+                    {
+                        "title": item.get("title", ""),
+                        "url": item.get("url", ""),
+                        "snippet": item.get("description", ""),
+                        "source": item.get("provider") or search_data.get("provider", "web"),
+                    }
+                    for item in raw_results
+                    if isinstance(item, dict)
+                ] if isinstance(raw_results, list) else []
+                context.event_bus.publish(
+                    RuntimeEventType.SEARCH_COMPLETED,
+                    "internet",
+                    "completed",
+                    trace_id=context.request_id,
+                    task_id=task.task_id,
+                    payload={
+                        "query": search_data.get("query") or str(task.inputs.get("query") or ""),
+                        "backend": search_data.get("backend") or search_data.get("provider", ""),
+                        "results": display_results,
+                        "result_count": len(display_results),
+                        "request_id": context.request_id,
+                    },
+                )
+            else:
+                context.event_bus.publish(
+                    RuntimeEventType.SEARCH_FAILED,
+                    "internet",
+                    "failed",
+                    trace_id=context.request_id,
+                    task_id=task.task_id,
+                    payload={
+                        "query": str(task.inputs.get("query") or ""),
+                        "backend": result.metadata.get("backend", "configured"),
+                        "error_code": result.metadata.get("failure_type", "SEARCH_FAILED"),
+                        "error_message": result.error or "Search failed.",
+                        "request_id": context.request_id,
+                    },
+                )
 
         if self._governance is not None and governance_decision is not None:
             tool_policy = getattr(governance_info, "policy", None) if governance_info else None
