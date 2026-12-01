@@ -243,6 +243,11 @@ class DDGSSearchProvider(SearchProvider):
             total=len(results),
             source=self.name,
             fetched_at=fetched_at,
+            error=(
+                "DDGS returned no results."
+                if category == "web" and not results
+                else None
+            ),
         )
 
     def _to_result(

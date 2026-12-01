@@ -189,7 +189,7 @@ class InternetTool(Tool):
         if not response.results:
             return ToolResult(
                 ok=False,
-                error="Search completed but returned no results.",
+                error=response.error or "Search completed but returned no results.",
                 metadata={"failure_type": SearchFailureKind.EMPTY.value, "backend": self.backend},
             )
 

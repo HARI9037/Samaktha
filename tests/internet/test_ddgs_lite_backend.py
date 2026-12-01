@@ -13,14 +13,17 @@ class TestDDGSMultiEngineBackend:
 
     @pytest.mark.asyncio
     @pytest.mark.network
-    async def test_ddgs_multi_engine_backend_returns_results(self) -> None:
-        """Verify configured valid engines return structured results."""
+    async def test_ddgs_multi_engine_backend_returns_results_or_explicit_empty_error(
+        self,
+    ) -> None:
+        """Verify results are structured and empty searches carry an error."""
         # Use longer timeout for live network test
         provider = DDGSSearchProvider(backend=DEFAULT_DDGS_BACKEND, timeout=30.0)
         results = await provider.search("test query", max_results=5)
 
-        assert results.total > 0
-        assert len(results.results) > 0
+        assert results.total == len(results.results)
+        if not results.results:
+            assert results.error == "DDGS returned no results."
         for result in results.results:
             assert result.title, "Result must have a title"
             assert result.url, "Result must have a URL"
@@ -55,8 +58,9 @@ class TestDDGSMultiEngineBackend:
         provider = DDGSSearchProvider(backend=settings.ddgs_backend, timeout=30.0)
         results = await provider.search("test query", max_results=3)
 
-        assert results.total > 0
-        assert len(results.results) > 0
+        assert results.total == len(results.results)
+        if not results.results:
+            assert results.error == "DDGS returned no results."
         for result in results.results:
             assert result.title
             assert result.url

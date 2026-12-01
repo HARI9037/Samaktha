@@ -220,11 +220,16 @@ async def test_duplicate_canonical_urls_are_deduplicated_by_existing_ranker() ->
 @pytest.mark.asyncio
 async def test_empty_results_reach_internet_tool_as_typed_empty_outcome() -> None:
     provider, _ = _provider(FakeDDGS())
+    response = await provider.search("nothing")
+    assert response.total == 0
+    assert response.error == "DDGS returned no results."
+
     result = await InternetTool(provider=provider).run(
         {"action": "search", "query": "nothing", "_cap_permit": "allow"}
     )
     assert result.ok is False
     assert result.metadata["failure_type"] == "empty"
+    assert "DDGS returned no results" in (result.error or "")
 
 
 @pytest.mark.asyncio
