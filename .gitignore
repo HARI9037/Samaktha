@@ -150,4 +150,4 @@ clients/rust-tui/target/
 
 # --- Local test output -------------------------------------------------------
 baseline-test-results.txt
-*-test-results.txt
+*-test-results.txt.worktrees/
