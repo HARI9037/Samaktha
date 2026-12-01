@@ -167,6 +167,23 @@ class ProviderExecutor:
                     execution_constraints=permit.constraints,
                     metadata={"model_id": routing.model_id},
                 )
+
+                # Emit ASSISTANT.MESSAGE_STARTED before streaming begins
+                if context.event_bus:
+                    from app.core.events import RuntimeEventType
+                    context.event_bus.publish(
+                        RuntimeEventType.ASSISTANT_MESSAGE_STARTED,
+                        "assistant",
+                        "started",
+                        trace_id=context.request_id,
+                        task_id=task.task_id,
+                        payload={
+                            "model_id": routing.model_id,
+                            "provider_id": routing.provider_id,
+                            "request_id": context.request_id,
+                        }
+                    )
+
                 async for chunk in self._provider_manager.stream_provider(
                     stream_request
                 ):
@@ -180,6 +197,21 @@ class ProviderExecutor:
                         content_parts.append(chunk.content)
                         if context.event_bus:
                             from app.core.events import RuntimeEventType
+                            # Emit ASSISTANT.TOKEN for TUI consumption
+                            context.event_bus.publish(
+                                RuntimeEventType.ASSISTANT_TOKEN,
+                                "assistant",
+                                "token",
+                                trace_id=context.request_id,
+                                task_id=task.task_id,
+                                payload={
+                                    "content": chunk.content,
+                                    "sequence_number": chunk.sequence_number,
+                                    "model_id": routing.model_id,
+                                    "provider_id": routing.provider_id,
+                                }
+                            )
+                            # Also emit PROVIDER.TOKEN for backward compatibility
                             context.event_bus.publish(
                                 RuntimeEventType.TOKEN,
                                 "provider",
@@ -196,15 +228,48 @@ class ProviderExecutor:
                             )
                     elif chunk.event_type == StreamEventType.FAILED:
                         self._streaming_metrics.record_stream_failed()
+                        if context.event_bus:
+                            from app.core.events import RuntimeEventType
+                            context.event_bus.publish(
+                                RuntimeEventType.ASSISTANT_ERROR,
+                                "assistant",
+                                "error",
+                                trace_id=context.request_id,
+                                task_id=task.task_id,
+                                payload={
+                                    "error": chunk.content or "Provider stream failed",
+                                    "model_id": routing.model_id,
+                                    "provider_id": routing.provider_id,
+                                }
+                            )
                         raise RuntimeError(chunk.content or "Provider stream failed")
                     else:
                         self._streaming_metrics.record_chunk(is_token=False)
                 self._streaming_metrics.record_stream_completed(
                     (time.perf_counter() - stream_started_at) * 1000
                 )
+
+                # Emit ASSISTANT.MESSAGE_COMPLETED after streaming completes
+                full_content = "".join(content_parts)
+                if context.event_bus:
+                    from app.core.events import RuntimeEventType
+                    context.event_bus.publish(
+                        RuntimeEventType.ASSISTANT_MESSAGE_COMPLETED,
+                        "assistant",
+                        "completed",
+                        trace_id=context.request_id,
+                        task_id=task.task_id,
+                        payload={
+                            "content": full_content,
+                            "model_id": routing.model_id,
+                            "provider_id": routing.provider_id,
+                            "finish_reason": "stop",
+                        }
+                    )
+
                 output = {
                     "success": True,
-                    "content": "".join(content_parts),
+                    "content": full_content,
                     "provider_id": routing.provider_id,
                     "model_id": routing.model_id,
                     "metadata": {"streaming": True},
