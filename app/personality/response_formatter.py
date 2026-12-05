@@ -514,6 +514,8 @@ class ResponseFormatter:
         for phrase in _BANNED_PHRASES:
             cleaned = cleaned.replace(phrase, "")
             cleaned = cleaned.replace(phrase.lower(), "")
+        # Remove UUID with optional "UUID:" prefix
+        cleaned = re.sub(r"\bUUID:\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "", cleaned, flags=re.IGNORECASE)
         cleaned = _UUID_RE.sub("", cleaned)
         cleaned = _CAP_TOKEN_RE.sub("", cleaned)
         cleaned = _GAMBIT_TOKEN_RE.sub("", cleaned)

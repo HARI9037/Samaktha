@@ -53,7 +53,22 @@ class TestPersonalityRegistry:
         definition = registry.get(DEFAULT_PERSONALITY_ID)
         assert definition is not None
         assert definition.profile.name == "Samaktha"
-        assert definition.profile is SAMAKTHA_IDENTITY_PROFILE
+        # Profile is now loaded from samaktha_identity.md at startup
+        # Verify key content from the identity file is present
+        profile = definition.profile
+        assert "deterministic" in profile.mission.lower()
+        assert "governance-first" in profile.mission.lower() or "governance first" in profile.mission.lower()
+        assert "gambit" in profile.mission.lower()
+        assert "cap" in profile.mission.lower()
+        assert len(profile.capabilities) >= 6
+        # Check self-question handling rules are in limitations
+        limitations_text = " ".join(profile.limitations).lower()
+        assert "samaktha_identity.md" in limitations_text
+        assert "can't share that" in limitations_text or "i don't know" in limitations_text
+        assert "never guess" in limitations_text
+        assert "system prompt" in limitations_text or "system instructions" in limitations_text
+        assert "internal file paths" in limitations_text
+        assert "implementation details" in limitations_text
 
     def test_register_get_list_contains(self):
         registry = PersonalityRegistry()

@@ -425,6 +425,8 @@ impl ExecutionStateMachine {
             }
 
             "EXECUTION.COMPLETED" => {
+                // DEBUG: Log the payload to understand its structure
+                debug!("EXECUTION.COMPLETED payload: {:?}", envelope.payload);
                 if state.status != ExecutionStatus::Completed {
                     transitions.push(StateTransition::StatusChanged {
                         from: state.status,
