@@ -88,10 +88,13 @@ WHAT_ARE_YOU_TEXT = (
     "local runtime that remembers across sessions."
 )
 HELP_TEXT = (
-    "I can plan and execute multi-step tasks with governance approval, read "
-    "and summarize files, documents, and projects, write and refactor code, "
-    "run commands through approved tools, and remember preferences, projects, "
-    "and workflows across sessions. What would you like me to do?"
+    "I can plan and execute multi-step tasks with governance approval, "
+    "search, read, and summarize files, documents, and projects, "
+    "write, edit, and refactor code, "
+    "run commands and operate the system through approved tools, "
+    "remember preferences, projects, and workflows across sessions (keyword-based, local only), "
+    "and explain reasoning and decisions clearly. "
+    "What would you like me to do?"
 )
 UNCERTAIN_MEMORY_TEXT = UNCERTAIN_MEMORY_VARIANTS[0]
 CANT_DETERMINE_TEXT = CANT_DETERMINE_VARIANTS[0]

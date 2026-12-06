@@ -348,6 +348,105 @@ class TestResponseFormatterSelfQuestions:
         assert "Remember preferences" in response
         assert "Explain reasoning" in response
 
+    def test_capabilities_output_matches_identity_file(self):
+        """Validate that 'what can you do' output matches samaktha_identity.md exactly.
+
+        This test ensures the single source of truth (samaktha_identity.md) is
+        reflected in the actual response. The identity file lists 6 capabilities:
+        1. Plan and execute multi-step tasks with governance approval
+        2. Search, read, and summarize files, documents, and projects
+        3. Write, edit, and refactor code
+        4. Run commands and operate the system through approved tools
+        5. Remember preferences, projects, and workflows across sessions (keyword-based, local only)
+        6. Explain reasoning and decisions clearly
+
+        It must NOT claim:
+        - Static analysis or test running
+        - Chain of thought display
+        - RAG/vector memory
+        - Language-specific tooling (LSP, type checking)
+        - Large codebase semantic refactoring
+        """
+        from app.personality.engine import SAMAKTHA_IDENTITY_PROFILE
+        from app.personality.models import (
+            PersonalityEvaluation, IdentityDecision, GreetingDecision,
+            BehaviorDecision, TonePolicy, ChallengePolicy, HumorPolicy,
+            ReasoningPolicy, ExplanationPolicy, ConfidencePolicy, CollaborationPolicy
+        )
+        from app.personality.response_formatter import ResponseFormatter
+        from app.personality.models import ConversationIntent, IdentityIntent
+
+        # Use the actual production profile (loaded from identity file via registry)
+        profile = SAMAKTHA_IDENTITY_PROFILE
+
+        evaluation = PersonalityEvaluation(
+            message="What can you do?",
+            identity=IdentityDecision(
+                is_identity_query=True,
+                intent=IdentityIntent.WHAT_CAN_YOU_DO,
+                confidence=1.0,
+            ),
+            greeting=GreetingDecision(is_greeting=False, kind=None, confidence=1.0),
+            profile=profile,
+            behavior=BehaviorDecision(
+                tone=TonePolicy.PROFESSIONAL,
+                challenge=ChallengePolicy.NORMAL,
+                humor=HumorPolicy.DISABLED,
+                reasoning=ReasoningPolicy.ANALYTICAL,
+                explanation=ExplanationPolicy.DETAILED,
+                confidence=ConfidencePolicy.DIRECT,
+                collaboration=CollaborationPolicy.PARTNER,
+            ),
+            visible_memories=[],
+            visibility_summary=None,
+            visibility_rule="none",
+            suppressed_count=0,
+        )
+
+        formatter = ResponseFormatter(profile=profile)
+        response = formatter.format(
+            evaluation=evaluation,
+            raw_response="ignored for capabilities intent",
+            conversation_intent=ConversationIntent.CAPABILITIES,
+        )
+
+        response_lower = response.lower()
+
+        # Verify ALL 6 capabilities from identity file are present
+        expected_capabilities = [
+            "plan and execute multi-step tasks with governance approval",
+            "search, read, and summarize files, documents, and projects",
+            "write, edit, and refactor code",
+            "run commands and operate the system through approved tools",
+            "remember preferences, projects, and workflows across sessions",
+            "explain reasoning and decisions clearly",
+        ]
+
+        for cap in expected_capabilities:
+            assert cap.lower() in response_lower, f"Missing capability: {cap}"
+
+        # Verify NOT REAL capabilities are NOT claimed
+        not_real_claims = [
+            "static analysis",
+            "run tests",
+            "chain of thought",
+            "chain-of-thought",
+            "rag",
+            "vector search",
+            "language server",
+            "lsp",
+            "type checking",
+            "semantic refactor",
+            "large codebase",
+        ]
+
+        for claim in not_real_claims:
+            assert claim not in response_lower, f"Incorrectly claims: {claim}"
+
+        # Verify PARTIAL capabilities are qualified correctly
+        assert "keyword-based" in response_lower or "local only" in response_lower, \
+            "Memory capability should mention keyword-based/local-only limitation"
+
     def test_architecture_response_uses_fallback_when_no_provider_content(self):
         from app.personality.models import (
             PersonalityEvaluation, IdentityProfile, IdentityDecision,
