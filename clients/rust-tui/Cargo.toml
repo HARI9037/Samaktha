@@ -47,6 +47,12 @@ bytes = "1.5"
 # Configuration
 config = "0.14"
 
+# Text wrapping for conversation panel
+textwrap = "0.16"
+
+# Unicode width for CJK/emoji column width
+unicode-width = "0.1"
+
 # CLI parsing
 clap = { version = "4.5", features = ["derive"] }
 

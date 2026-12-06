@@ -31,6 +31,8 @@ pub struct UiState {
     pub auto_scroll: bool,
     /// Input buffer for chat messages
     pub input_buffer: String,
+    /// Number of lines in input buffer (for Shift+Enter limit)
+    pub input_buffer_lines: usize,
     /// Whether the input area is focused (for future use)
     pub input_focused: bool,
     /// Completed assistant message content (persists after streaming ends)
@@ -48,6 +50,7 @@ impl Default for UiState {
             max_log_entries: 1000,
             auto_scroll: true,
             input_buffer: String::new(),
+            input_buffer_lines: 1,
             input_focused: false,
             completed_assistant_message: String::new(),
         }
@@ -327,6 +330,12 @@ impl Ui {
                         UiAction::Refresh
                     }
                     // Text input handling - any char goes into buffer including q/h/a/d
+                    // Shift+Enter inserts newline (matching Python TUI input_bar.py:58-66)
+                    (KeyCode::Enter, KeyModifiers::SHIFT) => {
+                        self.ui_state.input_buffer.push('\n');
+                        self.ui_state.input_buffer_lines += 1;
+                        UiAction::None
+                    }
                     (KeyCode::Enter, KeyModifiers::NONE) => {
                         if !self.ui_state.input_buffer.trim().is_empty() {
                             UiAction::SendMessage
@@ -429,30 +438,19 @@ impl Ui {
     ) {
         let area = frame.area();
 
-        // Main layout: header, chat/input area, body (event log), footer
+        // Main layout: header, chat/input area (fills available space), footer
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),  // Header
-                Constraint::Length(3),  // Chat/Input area
-                Constraint::Min(10),    // Body (event log)
-                Constraint::Length(3),  // Footer
+                Constraint::Length(3),   // Header
+                Constraint::Min(10),     // Chat/Input area - fills available space
+                Constraint::Length(3),   // Footer
             ])
             .split(area);
 
         Self::render_header_static(frame, chunks[0], state, status_message);
         Self::render_chat_area_static(frame, chunks[1], state, input_buffer, completed_assistant_message);
-        Self::render_body_static(
-            frame,
-            chunks[2],
-            state,
-            auto_scroll,
-            scroll_offset,
-            max_log_entries,
-            log_state,
-            last_log_len,
-        );
-        Self::render_footer_static(frame, chunks[3], state, error_message);
+        Self::render_footer_static(frame, chunks[2], state, error_message);
     }
 
     fn render_chat_area_static(

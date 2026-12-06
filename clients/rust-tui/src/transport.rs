@@ -357,11 +357,11 @@ impl Transport {
     }
 
     /// Single JSON polling attempt - fetches events and returns a stream
-    async fn connect_json_poll_once(
+    pub async fn connect_json_poll_once(
         &self,
         url: &str,
         after_sequence: u64,
-    ) -> Result<impl StreamExt<Item = Result<SseEvent, TransportError>>, TransportError> {
+    ) -> Result<impl Stream<Item = Result<SseEvent, TransportError>>, TransportError> {
         let mut request_url = Url::parse(url)?;
         request_url
             .query_pairs_mut()

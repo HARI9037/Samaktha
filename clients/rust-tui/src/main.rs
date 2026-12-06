@@ -13,10 +13,8 @@ use rust_tui::protocol::{
 use rust_tui::state::ExecutionStateMachine;
 use rust_tui::transport::{create_transport, SseEvent, Transport, TransportError};
 use rust_tui::ui::{Ui, UiAction};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
 use tokio::time::interval;
 use tracing::{error, info, warn};
 use tracing_subscriber::{EnvFilter, FmtSubscriber};
@@ -156,228 +154,150 @@ impl App {
                 .initialize_from_response(state_response)?;
 
             self.ui
-                .set_status("Execution created, streaming events...".to_string());
+                .set_status("Execution created, polling events...".to_string());
+
+            // Poll events for this execution
+            self.poll_execution_events().await?;
         }
 
         Ok(())
     }
 
-    /// Run the main event loop
-    async fn run(&mut self) -> Result<()> {
+    /// Poll events for the current execution until terminal state
+    async fn poll_execution_events(&mut self) -> Result<()> {
         let execution_id = match &self.execution_id {
             Some(id) => id.clone(),
-            None => {
-                // No execution to stream, just run UI
-                return self.run_ui_only().await;
-            }
+            None => return Ok(()),
         };
 
-        // Create channels for event communication
-        let (event_tx, mut event_rx) =
-            mpsc::unbounded_channel::<Result<EventEnvelope, TransportError>>();
+        info!("Starting event polling for execution: {}", execution_id);
 
-        // Spawn SSE event stream task
-        let transport = self.transport.clone();
-        let exec_id = execution_id.clone();
-        let reconnect = self.reconnect_enabled;
-        // Shared flag to track if execution reached terminal state
-        let execution_completed = Arc::new(AtomicBool::new(false));
-        let execution_completed_clone = execution_completed.clone();
-        tokio::spawn(async move {
-            let mut after_sequence = 0;
-            let mut reconnect_attempt = 0u32;
-            loop {
-                // Check early if execution completed - don't even try to reconnect
-                if execution_completed_clone.load(Ordering::Acquire) {
-                    info!("Execution already completed, stopping SSE stream task");
-                    break;
-                }
+        let mut after_sequence = 0u64;
+        let poll_interval = Duration::from_millis(500); // Poll every 500ms
 
-                match Self::stream_events_with_reconnect(
-                    transport.clone(),
-                    &exec_id,
+        loop {
+            // Check if execution is already terminal (from previous poll)
+            if self.state_machine.is_terminal() {
+                info!("Execution already in terminal state, stopping polling");
+                break;
+            }
+
+            // Fetch events since last cursor
+            match self
+                .transport
+                .connect_json_poll_once(
+                    &format!(
+                        "{}/executions/{}/events",
+                        self.transport.base_url(),
+                        execution_id
+                    ),
                     after_sequence,
-                    reconnect,
                 )
                 .await
-                {
-                    Ok(mut stream) => {
-                        let mut _stream_ended_normally = false;
-                        while let Some(result) = stream.next().await {
-                            // Check if execution completed before processing next event
-                            if execution_completed_clone.load(Ordering::Acquire) {
-                                info!("Execution completed during stream processing, stopping");
-                                break;
-                            }
+            {
+                Ok(mut stream) => {
+                    let mut events_received = false;
 
-                            match result {
-                                Ok(sse_event) => {
-                                    // Decode SSE event into EventEnvelope
-                                    match decode_event_envelope(
-                                        &sse_event.event_type,
-                                        sse_event.sequence,
-                                        &sse_event.data,
-                                    ) {
-                                        Ok(envelope) => {
-                                            // Check for terminal execution events directly in SSE task
-                                            // This avoids race condition where main loop hasn't processed event yet
-                                            if matches!(
-                                                envelope.event_type.as_str(),
-                                                "EXECUTION.COMPLETED"
-                                                    | "EXECUTION.FAILED"
-                                                    | "EXECUTION.CANCELLED"
-                                            ) {
-                                                execution_completed_clone
-                                                    .store(true, Ordering::Release);
-                                                info!(
-                                                    "Terminal event received in SSE stream: {}",
-                                                    envelope.event_type
-                                                );
+                    // Process all events from this poll
+                    while let Some(result) = stream.next().await {
+                        match result {
+                            Ok(sse_event) => {
+                                events_received = true;
+
+                                // Decode SSE event into EventEnvelope
+                                match decode_event_envelope(
+                                    &sse_event.event_type,
+                                    sse_event.sequence,
+                                    &sse_event.data,
+                                ) {
+                                    Ok(envelope) => {
+                                        // Update cursor for next poll
+                                        after_sequence = after_sequence.max(envelope.sequence);
+
+                                        // Process event through state machine
+                                        match self.state_machine.process_event(envelope) {
+                                            Ok(transitions) => {
+                                                self.ui.process_transitions(transitions);
+                                                self.ui
+                                                    .set_execution_state(self.state_machine.state().cloned());
+
+                                                // Check for terminal state
+                                                if self.state_machine.is_terminal() {
+                                                    info!("Execution reached terminal state");
+                                                    // Update UI to show completion
+                                                    self.ui.set_status("Execution completed".to_string());
+                                                }
                                             }
-                                            // Update after_sequence for reconnect cursor
-                                            after_sequence = envelope.sequence;
-                                            if let Err(e) = event_tx.send(Ok(envelope)) {
-                                                warn!("Event channel closed: {}", e);
-                                                return;
-                                            }
-                                        }
-                                        Err(e) => {
-                                            error!("Failed to decode event: {}", e);
-                                            if let Err(_) = event_tx
-                                                .send(Err(TransportError::SseError(e.to_string())))
-                                            {
-                                                return;
+                                            Err(e) => {
+                                                error!("Failed to process event: {}", e);
+                                                self.ui
+                                                    .set_error(Some(format!("Event processing error: {}", e)));
                                             }
                                         }
                                     }
-                                }
-                                Err(e) => {
-                                    // Check if execution completed before handling error
-                                    if execution_completed_clone.load(Ordering::Acquire) {
-                                        info!("Execution completed, not sending error to main loop");
-                                        break;
-                                    }
-
-                                    // Check for rate limiting (429) - if execution completed, don't reconnect
-                                    if let TransportError::HttpError { status, .. } = &e {
-                                        if *status == 429 && execution_completed_clone.load(Ordering::Acquire) {
-                                            info!("Rate limited but execution completed, stopping SSE stream");
-                                            break;
-                                        }
-                                    }
-
-                                    if let Err(_) = event_tx.send(Err(e)) {
-                                        return;
+                                    Err(e) => {
+                                        error!("Failed to decode event: {}", e);
+                                        self.ui
+                                            .set_error(Some(format!("Event decode error: {}", e)));
                                     }
                                 }
                             }
-                        }
-                        // Stream ended normally (no more events)
-                        _stream_ended_normally = true;
-                        // If execution completed, don't reconnect
-                        if execution_completed_clone.load(Ordering::Acquire) {
-                            info!("Execution completed, stopping SSE stream");
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        // Check if execution completed before handling error
-                        if execution_completed_clone.load(Ordering::Acquire) {
-                            info!("Execution completed, stopping SSE stream after error");
-                            break;
-                        }
+                            Err(e) => {
+                                error!("Poll error: {}", e);
+                                self.ui.set_error(Some(format!("Poll error: {}", e)));
 
-                        // Check for rate limiting (429) - if execution completed, don't reconnect
-                        if let TransportError::HttpError { status, .. } = &e {
-                            if *status == 429 && execution_completed_clone.load(Ordering::Acquire) {
-                                info!("Rate limited but execution completed, stopping SSE stream");
-                                break;
+                                // Check if it's a cursor expired error - if so, resync from earliest
+                                if let TransportError::CursorExpired { earliest, .. } = &e {
+                                    warn!("Cursor expired, resyncing from sequence {}", earliest);
+                                    after_sequence = *earliest;
+                                    continue;
+                                }
                             }
                         }
+                    }
 
-                        if let Err(_) = event_tx.send(Err(e)) {
-                            return;
-                        }
-                        if !reconnect {
-                            return;
-                        }
+                    // If no events received and not terminal, wait before next poll
+                    if !events_received && !self.state_machine.is_terminal() {
+                        tokio::time::sleep(poll_interval).await;
+                    }
+
+                    // If terminal, break out of polling loop
+                    if self.state_machine.is_terminal() {
+                        break;
                     }
                 }
+                Err(e) => {
+                    error!("Failed to connect to event polling endpoint: {}", e);
+                    self.ui.set_error(Some(format!("Connection error: {}", e)));
 
-                if !reconnect {
-                    break;
+                    // Check if it's a cursor expired error
+                    if let TransportError::CursorExpired { earliest, .. } = &e {
+                        warn!("Cursor expired on connect, resyncing from sequence {}", earliest);
+                        after_sequence = *earliest;
+                        tokio::time::sleep(poll_interval).await;
+                        continue;
+                    }
+
+                    if !self.reconnect_enabled {
+                        break;
+                    }
+                    tokio::time::sleep(poll_interval).await;
                 }
-                // If execution completed, don't reconnect
-                if execution_completed_clone.load(Ordering::Acquire) {
-                    info!("Execution completed, stopping reconnect loop");
-                    break;
-                }
-
-                // Exponential backoff for reconnect attempts (like transport layer)
-                reconnect_attempt += 1;
-                let base_delay = 500u64; // ms
-                let max_delay = 30_000u64; // 30 seconds max
-                let delay_ms = (base_delay * 2_u64.pow(reconnect_attempt.saturating_sub(1))).min(max_delay);
-                // Add jitter (±20%)
-                let jitter = (delay_ms as f64 * 0.2 * (rand::random::<f64>() * 2.0 - 1.0)) as i64;
-                let delay_ms = ((delay_ms as i64 + jitter).max(base_delay as i64)).min(max_delay as i64) as u64;
-
-                warn!(
-                    "SSE stream disconnected (attempt {}), reconnecting in {}ms",
-                    reconnect_attempt, delay_ms
-                );
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
-        });
+        }
 
-        // Main event loop - handles both SSE events and UI input in the same loop
-        // to ensure input buffer is shared with the rendering UI
+        info!("Event polling stopped for execution: {}", execution_id);
+        Ok(())
+    }
+
+    /// Run the main event loop
+    async fn run(&mut self) -> Result<()> {
         let mut render_interval = interval(Duration::from_millis(100)); // 10fps render
         let mut pending_approval_id: Option<String> = None;
         let mut input_poll_interval = interval(Duration::from_millis(50)); // 20fps input poll
 
         loop {
             tokio::select! {
-                // Handle SSE events
-                Some(result) = event_rx.recv() => {
-                    match result {
-                        Ok(envelope) => {
-                            // Process event through state machine
-                            match self.state_machine.process_event(envelope) {
-                                Ok(transitions) => {
-                                    self.ui.process_transitions(transitions);
-                                    self.ui.set_execution_state(self.state_machine.state().cloned());
-
-                                    // Check for approval
-                                    if let Some(state) = self.state_machine.state() {
-                                        if state.pending_approval {
-                                            pending_approval_id = state.pending_approval_id.clone();
-                                        } else {
-                                            pending_approval_id = None;
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    error!("Failed to process event: {}", e);
-                                    self.ui.set_error(Some(format!("Event processing error: {}", e)));
-                                }
-                            }
-                            // Check if execution reached terminal state after processing event
-                            if self.state_machine.is_terminal() {
-                                execution_completed.store(true, Ordering::Release);
-                                info!("Execution reached terminal state, signaling SSE stream to stop");
-                            }
-                        }
-                        Err(e) => {
-                            error!("SSE error: {}", e);
-                            self.ui.set_error(Some(format!("Connection error: {}", e)));
-                            if !self.reconnect_enabled {
-                                break;
-                            }
-                        }
-                    }
-                }
-
                 // Handle UI input (poll crossterm events directly in main loop)
                 _ = input_poll_interval.tick() => {
                     if event::poll(Duration::from_millis(0)).unwrap_or(false) {
@@ -461,7 +381,13 @@ impl App {
                                                     error: None,
                                                 };
                                                 self.state_machine.initialize_from_response(state_response).ok();
-                                                self.ui.set_status("Execution created, streaming events...".to_string());
+                                                self.ui.set_status("Execution created, polling events...".to_string());
+
+                                                // Poll events for this new execution
+                                                if let Err(e) = self.poll_execution_events().await {
+                                                    error!("Event polling failed: {}", e);
+                                                    self.ui.set_error(Some(format!("Event polling failed: {}", e)));
+                                                }
                                             }
                                             Err(e) => {
                                                 error!("Failed to create execution: {}", e);
@@ -484,68 +410,9 @@ impl App {
                 }
             }
 
-            // Check for terminal state - stop SSE polling but keep UI open
-            // The UI will stay open until user presses Ctrl+C or Esc (SRE-25)
-            if self.state_machine.is_terminal() {
-                execution_completed.store(true, Ordering::Release);
-            }
-
             // Check if we should break after handling Quit
             if self.shutdown {
                 break;
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Stream events with reconnect logic
-    async fn stream_events_with_reconnect(
-        transport: Arc<Transport>,
-        execution_id: &str,
-        mut after_sequence: u64,
-        _reconnect: bool,
-    ) -> Result<impl futures::Stream<Item = Result<SseEvent, TransportError>>, TransportError> {
-        transport.stream_events(execution_id, after_sequence).await
-    }
-
-    /// Run UI only (no SSE streaming)
-    async fn run_ui_only(&mut self) -> Result<()> {
-        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiAction>();
-
-        // Spawn UI input handler
-        let mut ui_clone = self.ui.clone_for_input();
-        tokio::spawn(async move {
-            loop {
-                if event::poll(Duration::from_millis(50)).unwrap_or(false) {
-                    if let Ok(Event::Key(key)) = event::read() {
-                        let action = ui_clone.handle_key(key);
-                        if ui_tx.send(action).is_err() {
-                            break;
-                        }
-                        if action == UiAction::Quit {
-                            break;
-                        }
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(16)).await;
-            }
-        });
-
-        let mut render_interval = interval(Duration::from_millis(100));
-
-        loop {
-            tokio::select! {
-                Some(action) = ui_rx.recv() => {
-                    if action == UiAction::Quit {
-                        break;
-                    }
-                }
-                _ = render_interval.tick() => {
-                    if let Err(e) = self.ui.draw() {
-                        error!("Render error: {}", e);
-                    }
-                }
             }
         }
 
@@ -557,18 +424,6 @@ impl App {
         info!("Shutting down...");
         self.ui.restore()?;
         Ok(())
-    }
-}
-
-// Add a helper trait to clone UI for input handling
-trait UiClone {
-    fn clone_for_input(&self) -> Ui;
-}
-
-impl UiClone for Ui {
-    fn clone_for_input(&self) -> Ui {
-        // Create a minimal UI for input handling
-        Ui::new().expect("Failed to create UI for input")
     }
 }
 
