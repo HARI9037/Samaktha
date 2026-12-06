@@ -15,6 +15,7 @@ use rust_tui::transport::{create_transport, SseEvent, Transport, TransportError}
 use rust_tui::ui::{Ui, UiAction};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::time::interval;
 use tracing::{error, info, warn};
 use tracing_subscriber::{EnvFilter, FmtSubscriber};
@@ -72,6 +73,16 @@ struct App {
     idempotency_key: Option<String>,
     reconnect_enabled: bool,
     shutdown: bool,
+    // Channel for polling events from background task
+    poll_tx: Option<mpsc::UnboundedSender<PollEvent>>,
+    poll_rx: Option<mpsc::UnboundedReceiver<PollEvent>>,
+}
+
+#[derive(Debug)]
+enum PollEvent {
+    Events(Vec<Result<SseEvent, TransportError>>),
+    Error(TransportError),
+    Terminal,
 }
 
 impl App {
@@ -91,6 +102,8 @@ impl App {
             idempotency_key: args.idempotency_key,
             reconnect_enabled: !args.no_reconnect,
             shutdown: false,
+            poll_tx: None,
+            poll_rx: None,
         })
     }
 
@@ -156,137 +169,93 @@ impl App {
             self.ui
                 .set_status("Execution created, polling events...".to_string());
 
-            // Poll events for this execution
-            self.poll_execution_events().await?;
+            // Spawn background polling task
+            self.spawn_polling_task().await?;
         }
 
         Ok(())
     }
 
-    /// Poll events for the current execution until terminal state
-    async fn poll_execution_events(&mut self) -> Result<()> {
+    /// Spawn background task to poll execution events
+    async fn spawn_polling_task(&mut self) -> Result<()> {
         let execution_id = match &self.execution_id {
             Some(id) => id.clone(),
             None => return Ok(()),
         };
 
+        let transport = self.transport.clone();
+        let base_url = transport.base_url().to_string();
+        let reconnect_enabled = self.reconnect_enabled;
+
+        // Create channel for polling events
+        let (tx, rx) = mpsc::unbounded_channel::<PollEvent>();
+        self.poll_tx = Some(tx.clone());
+
         info!("Starting event polling for execution: {}", execution_id);
 
-        let mut after_sequence = 0u64;
-        let poll_interval = Duration::from_millis(500); // Poll every 500ms
+        // Spawn polling task
+        tokio::spawn(async move {
+            let mut after_sequence = 0u64;
+            let poll_interval = Duration::from_millis(500);
 
-        loop {
-            // Check if execution is already terminal (from previous poll)
-            if self.state_machine.is_terminal() {
-                info!("Execution already in terminal state, stopping polling");
-                break;
-            }
+            loop {
+                // Check if execution is already terminal (we'll get events to confirm)
+                match transport
+                    .connect_json_poll_once(
+                        &format!("{}/executions/{}/events", base_url, execution_id),
+                        after_sequence,
+                    )
+                    .await
+                {
+                    Ok(mut stream) => {
+                        let mut events = Vec::new();
+                        let mut events_received = false;
 
-            // Fetch events since last cursor
-            match self
-                .transport
-                .connect_json_poll_once(
-                    &format!(
-                        "{}/executions/{}/events",
-                        self.transport.base_url(),
-                        execution_id
-                    ),
-                    after_sequence,
-                )
-                .await
-            {
-                Ok(mut stream) => {
-                    let mut events_received = false;
+                        while let Some(result) = stream.next().await {
+                            events_received = true;
+                            events.push(result);
+                        }
 
-                    // Process all events from this poll
-                    while let Some(result) = stream.next().await {
-                        match result {
-                            Ok(sse_event) => {
-                                events_received = true;
-
-                                // Decode SSE event into EventEnvelope
-                                match decode_event_envelope(
-                                    &sse_event.event_type,
-                                    sse_event.sequence,
-                                    &sse_event.data,
-                                ) {
-                                    Ok(envelope) => {
-                                        // Update cursor for next poll
-                                        after_sequence = after_sequence.max(envelope.sequence);
-
-                                        // Process event through state machine
-                                        match self.state_machine.process_event(envelope) {
-                                            Ok(transitions) => {
-                                                self.ui.process_transitions(transitions);
-                                                self.ui
-                                                    .set_execution_state(self.state_machine.state().cloned());
-
-                                                // Check for terminal state
-                                                if self.state_machine.is_terminal() {
-                                                    info!("Execution reached terminal state");
-                                                    // Update UI to show completion
-                                                    self.ui.set_status("Execution completed".to_string());
-                                                }
-                                            }
-                                            Err(e) => {
-                                                error!("Failed to process event: {}", e);
-                                                self.ui
-                                                    .set_error(Some(format!("Event processing error: {}", e)));
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        error!("Failed to decode event: {}", e);
-                                        self.ui
-                                            .set_error(Some(format!("Event decode error: {}", e)));
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                error!("Poll error: {}", e);
-                                self.ui.set_error(Some(format!("Poll error: {}", e)));
-
-                                // Check if it's a cursor expired error - if so, resync from earliest
-                                if let TransportError::CursorExpired { earliest, .. } = &e {
-                                    warn!("Cursor expired, resyncing from sequence {}", earliest);
-                                    after_sequence = *earliest;
-                                    continue;
-                                }
+                        if !events.is_empty() {
+                            if tx.send(PollEvent::Events(events)).is_err() {
+                                break; // Receiver dropped
                             }
                         }
-                    }
 
-                    // If no events received and not terminal, wait before next poll
-                    if !events_received && !self.state_machine.is_terminal() {
+                        // If no events received and not terminal, wait before next poll
+                        if !events_received {
+                            tokio::time::sleep(poll_interval).await;
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to connect to event polling endpoint: {}", e);
+
+                        // Check if it's a cursor expired error
+                        if let TransportError::CursorExpired { earliest, .. } = &e {
+                            warn!("Cursor expired on connect, resyncing from sequence {}", earliest);
+                            after_sequence = *earliest;
+                            tokio::time::sleep(poll_interval).await;
+                            continue;
+                        }
+
+                        if !reconnect_enabled {
+                            let _ = tx.send(PollEvent::Error(e));
+                            break;
+                        }
+                        let _ = tx.send(PollEvent::Error(e));
                         tokio::time::sleep(poll_interval).await;
                     }
-
-                    // If terminal, break out of polling loop
-                    if self.state_machine.is_terminal() {
-                        break;
-                    }
                 }
-                Err(e) => {
-                    error!("Failed to connect to event polling endpoint: {}", e);
-                    self.ui.set_error(Some(format!("Connection error: {}", e)));
 
-                    // Check if it's a cursor expired error
-                    if let TransportError::CursorExpired { earliest, .. } = &e {
-                        warn!("Cursor expired on connect, resyncing from sequence {}", earliest);
-                        after_sequence = *earliest;
-                        tokio::time::sleep(poll_interval).await;
-                        continue;
-                    }
-
-                    if !self.reconnect_enabled {
-                        break;
-                    }
-                    tokio::time::sleep(poll_interval).await;
-                }
+                // Terminal state check will be done in main loop after processing events
             }
-        }
 
-        info!("Event polling stopped for execution: {}", execution_id);
+            info!("Event polling stopped for execution: {}", execution_id);
+            let _ = tx.send(PollEvent::Terminal);
+        });
+
+        // Store receiver for main loop
+        self.poll_rx = Some(rx);
         Ok(())
     }
 
@@ -383,8 +352,8 @@ impl App {
                                                 self.state_machine.initialize_from_response(state_response).ok();
                                                 self.ui.set_status("Execution created, polling events...".to_string());
 
-                                                // Poll events for this new execution
-                                                if let Err(e) = self.poll_execution_events().await {
+                                                // Spawn new polling task for this execution
+                                                if let Err(e) = self.spawn_polling_task().await {
                                                     error!("Event polling failed: {}", e);
                                                     self.ui.set_error(Some(format!("Event polling failed: {}", e)));
                                                 }
@@ -397,6 +366,82 @@ impl App {
                                     }
                                 }
                                 UiAction::None => {}
+                            }
+                        }
+                    }
+                }
+
+                // Handle polling events from background task
+                poll_event = async {
+                    if let Some(rx) = &mut self.poll_rx {
+                        rx.recv().await
+                    } else {
+                        std::future::pending().await
+                    }
+                } => {
+                    if let Some(event) = poll_event {
+                        match event {
+                            PollEvent::Events(events) => {
+                                for result in events {
+                                    match result {
+                                        Ok(sse_event) => {
+                                            // Decode SSE event into EventEnvelope
+                                            match decode_event_envelope(
+                                                &sse_event.event_type,
+                                                sse_event.sequence,
+                                                &sse_event.data,
+                                            ) {
+                                                Ok(envelope) => {
+                                                    // Process event through state machine
+                                                    match self.state_machine.process_event(envelope) {
+                                                        Ok(transitions) => {
+                                                            // Track pending approval ID
+                                                            for transition in &transitions {
+                                                                if let rust_tui::state::StateTransition::ApprovalRequested { approval_id, .. } = transition {
+                                                                    pending_approval_id = Some(approval_id.clone());
+                                                                }
+                                                            }
+                                                            self.ui.process_transitions(transitions);
+                                                            self.ui.set_execution_state(self.state_machine.state().cloned());
+
+                                                            // Check for terminal state
+                                                            if self.state_machine.is_terminal() {
+                                                                info!("Execution reached terminal state");
+                                                                self.ui.set_status("Execution completed".to_string());
+                                                                pending_approval_id = None;
+                                                            }
+                                                        }
+                                                        Err(e) => {
+                                                            error!("Failed to process event: {}", e);
+                                                            self.ui.set_error(Some(format!("Event processing error: {}", e)));
+                                                        }
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    error!("Failed to decode event: {}", e);
+                                                    self.ui.set_error(Some(format!("Event decode error: {}", e)));
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            error!("Poll error: {}", e);
+                                            self.ui.set_error(Some(format!("Poll error: {}", e)));
+
+                                            // Check if it's a cursor expired error
+                                            if let TransportError::CursorExpired { earliest, .. } = &e {
+                                                warn!("Cursor expired, resyncing from sequence {}", earliest);
+                                                // Note: The background task handles cursor reset
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            PollEvent::Error(e) => {
+                                error!("Polling error: {}", e);
+                                self.ui.set_error(Some(format!("Polling error: {}", e)));
+                            }
+                            PollEvent::Terminal => {
+                                info!("Polling task ended");
                             }
                         }
                     }
