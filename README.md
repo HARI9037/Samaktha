@@ -1,6 +1,6 @@
 # Samaktha Core
 
-**Version 0.5.0 — pilot core reliability validation**
+**Version 0.5.0 (unreleased)** — pilot core reliability validation
 
 Samaktha is a local-first AI-agent infrastructure project for policy-governed,
 observable execution. Models may plan or generate content, but deterministic

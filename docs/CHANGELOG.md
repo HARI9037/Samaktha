@@ -68,7 +68,7 @@ This candidate is unsigned and intended only for a private controlled pilot. It
 is not a new historical 0.5.0 release date and does not claim field-pilot or
 public-release completion.
 
-## [v0.5.0] - 2026-07-19
+## [v0.5.0]
 
 > Historical release record. Some experimental subsystems listed below are not
 > part of the current canonical user execution path; the Unreleased pilot-RC
@@ -81,7 +81,7 @@ public-release completion.
 - **Tool Composition**: Evolved `ToolManager` to support sequential and parallel `ToolChain` dependency execution.
 - **Security & Privacy Layer**: Built `ToolGuard`, `InputSecurityScanner`, and `OutputSecurityFilter` to proactively intercept path traversal, leakages, and credentials before tool execution. Added `retention_policy` and `SecurityLevel` privacy markings to `ContextMemoryStore`.
 
-## [v0.4.0] - 2026-07-19
+## [v0.4.0] - 2026-07-28
 
 ### Added
 - **Parallel Execution**: Replaced linear workflow iteration with `ParallelWorkflowScheduler` to handle dynamic ExecutionGraph dependencies using asynchronous coroutines (`asyncio.gather`).
@@ -95,7 +95,7 @@ public-release completion.
 - **GAMBIT Naming**: Renamed internal `WorkflowEngine` inside GAMBIT to `PlanBuilder` to eliminate naming ambiguity with the Workflow subsystem.
 - **Test Suite**: Expanded test coverage heavily to 315 passing tests encompassing concurrent scheduling, fault tolerance, and agent isolation.
 
-## [v0.3.0] - 2026-07-19
+## [v0.3.0]
 
 ### Added
 - **Reflection Engine**: Built deterministic capability to classify execution failures, generate lessons, and identify successful task sequences from `ExecutionTrace`s.
