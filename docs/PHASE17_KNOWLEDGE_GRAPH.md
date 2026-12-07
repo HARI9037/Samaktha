@@ -1,3 +1,5 @@
+> **PLANNED, not implemented.** See [README capability status](../README.md#capability-status).
+
 # Phase 17 Knowledge Graph
 
 Date: 2026-08-03

@@ -1,16 +1,13 @@
 # Samaktha Core
 
-**Version 0.5.0 — pilot core reliability validation**
+**Version 0.5.0 (unreleased)** — pilot core reliability validation
 
 Samaktha is a local-first AI-agent infrastructure project for policy-governed,
 observable execution. Models may plan or generate content, but deterministic
 application code controls authorization, provider selection, tools, recovery,
 and execution evidence.
 
-The current source passed R1–R6 automated reliability convergence: 3,115 tests
-passed on 12 September 2026. Real-user acceptance and packaged validation remain
-required; no real-user pilot result is claimed yet. See the
-[full reliability report](docs/pilot/PILOT_CORE_RELIABILITY_CONVERGENCE_REPORT.md).
+Test results for the current source: 3,323 tests collected, 3,312 passed, 7 failed on 7 December 2026 (3 xfailed, 1 xpassed). Real-user acceptance and packaged validation remain required; no real-user pilot result is claimed yet. See the [full reliability report](docs/pilot/PILOT_CORE_RELIABILITY_CONVERGENCE_REPORT.md).
 
 ## Canonical production architecture
 
@@ -161,6 +158,17 @@ private-address and localhost protections.
 does not upload data and excludes prompts, memory, files, credentials, signing
 material, and checkpoint payloads.
 
+### Rust TUI (in progress)
+
+A Rust TUI client is under development on branch
+`feature/rust-tui-protocol-migration`. It is **display-only**: rendering and
+event display are being ported to Rust, while all logic (CAP policy, GAMBIT
+planning, execution, tool dispatch) stays in Python. It is **not released** and
+is not the default client — Textual remains the default TUI.
+
+See the [Rust TUI migration plan](docs/superpowers/plans/2026-11-24-rust-tui-migration.md)
+for status, parity fixtures, and the rollback plan.
+
 Controlled-pilot operators should begin with
 [PILOT_INSTALLATION.md](docs/pilot/PILOT_INSTALLATION.md) and
 [PILOT_RUNBOOK.md](docs/pilot/PILOT_RUNBOOK.md).
@@ -175,31 +183,15 @@ $env:PYTHONNOUSERSITE = "1"
 .\.venv\Scripts\python.exe -m pytest -p no:cacheprovider -q
 ```
 
-Verified P14 engineering baseline:
+Verified P14 engineering baseline under Python 3.14.5:
 
 ```text
-2851 passed
-0 failed
-0 skipped
-149 warnings
-```
-
-Pre-DDGS-migration canonical baseline:
-
-```text
-2939 passed
-0 failed
-0 skipped
-87 warnings
-```
-
-Post-DDGS-migration canonical verification:
-
-```text
-2979 passed
-0 failed
-0 skipped
-87 warnings
+3323 collected
+3312 passed
+7 failed
+3 xfailed, 1 xpassed
+89 warnings
+7 December 2026
 ```
 
 Maintained suites include architecture guards, exact-production governance and
