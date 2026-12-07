@@ -7,11 +7,7 @@ observable execution. Models may plan or generate content, but deterministic
 application code controls authorization, provider selection, tools, recovery,
 and execution evidence.
 
-The current source passed R1–R6 automated reliability convergence: 3,323 tests
-collected, 3,312 passed, 7 failed on 7 December 2026 (3 xfailed, 1 xpassed).
-Real-user acceptance and packaged validation remain required; no real-user pilot
-result is claimed yet. See the
-[full reliability report](docs/pilot/PILOT_CORE_RELIABILITY_CONVERGENCE_REPORT.md).
+Test results for the current source: 3,323 tests collected, 3,312 passed, 7 failed on 7 December 2026 (3 xfailed, 1 xpassed). Real-user acceptance and packaged validation remain required; no real-user pilot result is claimed yet. See the [full reliability report](docs/pilot/PILOT_CORE_RELIABILITY_CONVERGENCE_REPORT.md).
 
 ## Canonical production architecture
 
