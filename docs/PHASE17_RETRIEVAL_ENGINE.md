@@ -1,3 +1,5 @@
+> **PLANNED, not implemented.** See [README capability status](../README.md#capability-status).
+
 # Phase 17 Retrieval Engine
 
 Date: 2026-08-03
