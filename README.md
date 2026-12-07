@@ -162,6 +162,17 @@ private-address and localhost protections.
 does not upload data and excludes prompts, memory, files, credentials, signing
 material, and checkpoint payloads.
 
+### Rust TUI (in progress)
+
+A Rust TUI client is under development on branch
+`feature/rust-tui-protocol-migration`. It is **display-only**: rendering and
+event display are being ported to Rust, while all logic (CAP policy, GAMBIT
+planning, execution, tool dispatch) stays in Python. It is **not released** and
+is not the default client — Textual remains the default TUI.
+
+See the [Rust TUI migration plan](docs/superpowers/plans/2026-11-24-rust-tui-migration.md)
+for status, parity fixtures, and the rollback plan.
+
 Controlled-pilot operators should begin with
 [PILOT_INSTALLATION.md](docs/pilot/PILOT_INSTALLATION.md) and
 [PILOT_RUNBOOK.md](docs/pilot/PILOT_RUNBOOK.md).
