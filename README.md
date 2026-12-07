@@ -7,9 +7,10 @@ observable execution. Models may plan or generate content, but deterministic
 application code controls authorization, provider selection, tools, recovery,
 and execution evidence.
 
-The current source passed R1–R6 automated reliability convergence: 3,115 tests
-passed on 12 September 2026. Real-user acceptance and packaged validation remain
-required; no real-user pilot result is claimed yet. See the
+The current source passed R1–R6 automated reliability convergence: 3,323 tests
+collected, 3,312 passed, 7 failed on 7 December 2026 (3 xfailed, 1 xpassed).
+Real-user acceptance and packaged validation remain required; no real-user pilot
+result is claimed yet. See the
 [full reliability report](docs/pilot/PILOT_CORE_RELIABILITY_CONVERGENCE_REPORT.md).
 
 ## Canonical production architecture
@@ -175,31 +176,15 @@ $env:PYTHONNOUSERSITE = "1"
 .\.venv\Scripts\python.exe -m pytest -p no:cacheprovider -q
 ```
 
-Verified P14 engineering baseline:
+Verified P14 engineering baseline under Python 3.14.5:
 
 ```text
-2851 passed
-0 failed
-0 skipped
-149 warnings
-```
-
-Pre-DDGS-migration canonical baseline:
-
-```text
-2939 passed
-0 failed
-0 skipped
-87 warnings
-```
-
-Post-DDGS-migration canonical verification:
-
-```text
-2979 passed
-0 failed
-0 skipped
-87 warnings
+3323 collected
+3312 passed
+7 failed
+3 xfailed, 1 xpassed
+89 warnings
+7 December 2026
 ```
 
 Maintained suites include architecture guards, exact-production governance and
